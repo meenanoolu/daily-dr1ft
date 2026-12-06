@@ -6,11 +6,11 @@ import type { DailyStateResponse, HazardType, SectorConfig } from '../shared/typ
 
 const CANVAS_W = 360;
 const CANVAS_H = 560;
-const ROAD_LEFT = 40;
+const ROAD_LEFT = 36;
 const ROAD_W = CANVAS_W - ROAD_LEFT * 2;
 const LANE_COUNT = 3;
 const LANE_W = ROAD_W / LANE_COUNT;
-const SECTOR_DURATION = 8; // 8s per sector × 5 sectors = 40s crisp daily run
+const SECTOR_DURATION = 8; // 8s per sector × 5 sectors = 40s daily run
 
 const HAZARD_ICON: Record<HazardType, string> = {
   normal: '🛣️',
@@ -59,8 +59,11 @@ const FALLBACK_SECTORS: SectorConfig[] = [
 export const Game = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [dailyState, setDailyState] = useState<DailyStateResponse | null>(null);
+  const sectorsRef = useRef<SectorConfig[]>(FALLBACK_SECTORS);
+
   const [mode, setMode] = useState<'daily' | 'endless'>('daily');
   const [phase, setPhase] = useState<'playing' | 'ended'>('playing');
+  const [runKey, setRunKey] = useState(0);
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const [hud, setHud] = useState({
     score: 0,
@@ -74,7 +77,6 @@ export const Game = () => {
   const [subStatus, setSubStatus] = useState<'idle' | 'done'>('idle');
 
   const keysRef = useRef({ left: false, right: false });
-  const runIdRef = useRef(0);
 
   // Load daily state from server
   useEffect(() => {
@@ -82,7 +84,12 @@ export const Game = () => {
     fetch('/api/state')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: DailyStateResponse | null) => {
-        if (active && data) setDailyState(data);
+        if (active && data) {
+          setDailyState(data);
+          if (data.sectors?.length) {
+            sectorsRef.current = data.sectors;
+          }
+        }
       })
       .catch(() => {});
     return () => {
@@ -90,9 +97,17 @@ export const Game = () => {
     };
   }, []);
 
-  // Keyboard listeners
+  // Robust keyboard listeners (prevent scroll + clear on blur)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown'
+      ) {
+        e.preventDefault();
+      }
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keysRef.current.left = true;
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keysRef.current.right = true;
     };
@@ -100,53 +115,57 @@ export const Game = () => {
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keysRef.current.left = false;
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keysRef.current.right = false;
     };
-    window.addEventListener('keydown', onKeyDown);
+    const onBlur = () => {
+      keysRef.current = { left: false, right: false };
+    };
+
+    window.addEventListener('keydown', onKeyDown, { passive: false });
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
     };
   }, []);
 
-  const finishRun = useCallback(
-    async (result: RunSummary) => {
-      setSummary(result);
-      setPhase('ended');
-      setShareStatus('idle');
+  const finishRun = useCallback(async (result: RunSummary) => {
+    keysRef.current = { left: false, right: false };
+    setSummary(result);
+    setPhase('ended');
+    setShareStatus('idle');
 
-      try {
-        const res = await fetch('/api/complete', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mode: result.mode,
-            score: result.score,
-            sectorsCleared: result.sectorsCleared,
-            nearMisses: result.nearMisses,
-            survived: result.survived,
-          }),
-        });
-        if (res.ok) {
-          const updated = await res.json();
-          setDailyState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  userStreak: updated.userStreak ?? prev.userStreak,
-                  bestDailyScore: updated.bestDailyScore ?? prev.bestDailyScore,
-                  bestEndlessScore: updated.bestEndlessScore ?? prev.bestEndlessScore,
-                  communityRuns: updated.communityRuns ?? prev.communityRuns,
-                  hasCompletedToday: result.mode === 'daily' ? true : prev.hasCompletedToday,
-                }
-              : prev
-          );
-        }
-      } catch {
-        // Non-blocking save
+    try {
+      const res = await fetch('/api/complete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: result.mode,
+          score: result.score,
+          sectorsCleared: result.sectorsCleared,
+          nearMisses: result.nearMisses,
+          survived: result.survived,
+        }),
+      });
+      if (res.ok) {
+        const updated = await res.json();
+        setDailyState((prev) =>
+          prev
+            ? {
+                ...prev,
+                userStreak: updated.userStreak ?? prev.userStreak,
+                bestDailyScore: updated.bestDailyScore ?? prev.bestDailyScore,
+                bestEndlessScore: updated.bestEndlessScore ?? prev.bestEndlessScore,
+                communityRuns: updated.communityRuns ?? prev.communityRuns,
+                hasCompletedToday: result.mode === 'daily' ? true : prev.hasCompletedToday,
+              }
+            : prev
+        );
       }
-    },
-    []
-  );
+    } catch {
+      // Non-blocking save
+    }
+  }, []);
 
   // Main 60fps Canvas driving loop
   useEffect(() => {
@@ -156,46 +175,72 @@ export const Game = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const currentRunId = ++runIdRef.current;
-    const sectors = dailyState?.sectors?.length ? dailyState.sectors : FALLBACK_SECTORS;
+    // Ensure keyboard focus stays inside the game iframe
+    canvas.focus();
+
+    let cancelled = false;
+    const sectors = sectorsRef.current;
 
     let playerX = CANVAS_W / 2;
     const playerY = CANVAS_H - 96;
-    const playerW = 34;
-    const playerH = 58;
+    const playerW = 38;
+    const playerH = 60;
     let vx = 0;
 
     let elapsed = 0;
     let score = 0;
     let nearMisses = 0;
     let roadOffset = 0;
-    let spawnTimer = 0.6;
+    let spawnTimer = 0.55;
     let hudTimer = 0;
+    let lastSectorIndex = -1;
+    let bannerText = '';
+    let bannerAlpha = 0;
 
     const obstacles: Obstacle[] = [];
     const floats: FloatingText[] = [];
     let rafId = 0;
     let lastTime = performance.now();
 
-    const getSectorAt = (t: number): SectorConfig => {
-      const idx = Math.floor(t / SECTOR_DURATION);
+    const getSectorAt = (t: number): { sector: SectorConfig; rawIndex: number } => {
+      const rawIndex = Math.floor(t / SECTOR_DURATION);
       if (mode === 'daily') {
-        return sectors[Math.min(idx, sectors.length - 1)]!;
+        return {
+          sector: sectors[Math.min(rawIndex, sectors.length - 1)]!,
+          rawIndex,
+        };
       }
-      return sectors[idx % sectors.length]!;
+      return {
+        sector: sectors[rawIndex % sectors.length]!,
+        rawIndex,
+      };
     };
 
-    const spawnObstacle = (hazard: HazardType, speedMult: number) => {
-      const lane = Math.floor(Math.random() * LANE_COUNT);
-      const laneCenter = ROAD_LEFT + lane * LANE_W + LANE_W / 2;
+    const spawnSingle = (
+      lane: number,
+      hazard: HazardType,
+      speedMult: number,
+      yOffset = 0,
+      forceDivider = false
+    ) => {
+      // Slightly jitter X or occasionally straddle a lane divider so players can't park on the line
+      let x = ROAD_LEFT + lane * LANE_W + LANE_W / 2;
+      if (forceDivider) {
+        const divider = lane === 0 ? 1 : 2;
+        x = ROAD_LEFT + divider * LANE_W;
+      } else {
+        x += (Math.random() - 0.5) * 26;
+      }
 
-      if (hazard === 'cones') {
+      const roll = Math.random();
+
+      if (hazard === 'cones' && roll < 0.55) {
         obstacles.push({
-          x: laneCenter,
-          y: -30,
-          w: 28,
-          h: 28,
-          speed: 250 * speedMult,
+          x,
+          y: -30 - yOffset,
+          w: 30,
+          h: 30,
+          speed: 270 * speedMult,
           kind: 'cone',
           color: '#f97316',
           nearMissed: false,
@@ -203,13 +248,13 @@ export const Game = () => {
         return;
       }
 
-      if (hazard === 'trucks' && Math.random() < 0.65) {
+      if (hazard === 'trucks' && roll < 0.6) {
         obstacles.push({
-          x: laneCenter,
-          y: -90,
-          w: 44,
-          h: 98,
-          speed: 220 * speedMult,
+          x,
+          y: -95 - yOffset,
+          w: 50,
+          h: 102,
+          speed: 235 * speedMult,
           kind: 'truck',
           color: '#d97706',
           nearMissed: false,
@@ -219,19 +264,33 @@ export const Game = () => {
 
       const colors = ['#38bdf8', '#a855f7', '#ec4899', '#22c55e', '#eab308'];
       obstacles.push({
-        x: laneCenter,
-        y: -60,
-        w: 34,
-        h: 56,
-        speed: (240 + Math.random() * 60) * speedMult,
+        x,
+        y: -60 - yOffset,
+        w: 42,
+        h: 60,
+        speed: (255 + Math.random() * 55) * speedMult,
         kind: 'car',
         color: colors[Math.floor(Math.random() * colors.length)]!,
         nearMissed: false,
       });
     };
 
+    const spawnWave = (hazard: HazardType, speedMult: number) => {
+      const primaryLane = Math.floor(Math.random() * LANE_COUNT);
+
+      // 25% chance to spawn a divider-straddling obstacle to break lane-line camping
+      const straddle = Math.random() < 0.25;
+      spawnSingle(primaryLane, hazard, speedMult, 0, straddle);
+
+      // 35% chance to spawn a second obstacle in another lane (always leaving at least 1 lane open)
+      if (!straddle && Math.random() < 0.35) {
+        const otherLane = (primaryLane + 1 + Math.floor(Math.random() * 2)) % LANE_COUNT;
+        spawnSingle(otherLane, hazard, speedMult, 28 + Math.random() * 45, false);
+      }
+    };
+
     const step = (now: number) => {
-      if (runIdRef.current !== currentRunId) return;
+      if (cancelled) return;
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
 
@@ -252,15 +311,29 @@ export const Game = () => {
         return;
       }
 
-      const sector = getSectorAt(elapsed);
+      const { sector, rawIndex } = getSectorAt(elapsed);
+      if (rawIndex !== lastSectorIndex) {
+        lastSectorIndex = rawIndex;
+        bannerText = `${HAZARD_ICON[sector.hazard]} ${sector.label.toUpperCase()}`;
+        bannerAlpha = 1.4;
+      }
+      if (bannerAlpha > 0) {
+        bannerAlpha = Math.max(0, bannerAlpha - dt * 0.7);
+      }
+
       const isIce = sector.hazard === 'ice';
       const isFast = sector.hazard === 'fast';
-      const speedMult = (isFast ? 1.45 : 1.0) + (mode === 'endless' ? Math.min(elapsed * 0.015, 0.8) : 0);
+
+      // Progressive speed ramp so Midnight Fog never feels like a sudden slowdown
+      const baseRamp = 1.0 + Math.min(rawIndex, 4) * 0.08;
+      const hazardBoost = isFast ? 0.22 : sector.hazard === 'fog' ? 0.06 : 0;
+      const endlessBoost = mode === 'endless' ? Math.min(elapsed * 0.014, 0.85) : 0;
+      const speedMult = baseRamp + hazardBoost + endlessBoost;
 
       // Steering physics (slippery inertia on ice!)
-      const accel = isIce ? 620 : 1850;
+      const accel = isIce ? 640 : 1950;
       const friction = isIce ? 0.96 : 0.82;
-      const maxSpeed = isIce ? 340 : 290;
+      const maxSpeed = isIce ? 350 : 300;
 
       if (keysRef.current.left) vx -= accel * dt;
       if (keysRef.current.right) vx += accel * dt;
@@ -282,14 +355,14 @@ export const Game = () => {
 
       // Score & road scroll
       score += dt * 45 * speedMult;
-      roadOffset = (roadOffset + 320 * speedMult * dt) % 44;
+      roadOffset = (roadOffset + 340 * speedMult * dt) % 44;
 
-      // Spawn obstacles
+      // Spawn waves
       spawnTimer -= dt;
       if (spawnTimer <= 0) {
-        spawnObstacle(sector.hazard, speedMult);
-        const baseInterval = sector.hazard === 'cones' ? 0.55 : isFast ? 0.62 : 0.78;
-        spawnTimer = Math.max(0.35, baseInterval / (mode === 'endless' ? Math.sqrt(speedMult) : 1));
+        spawnWave(sector.hazard, speedMult);
+        const baseInterval = sector.hazard === 'cones' ? 0.56 : isFast ? 0.62 : 0.74;
+        spawnTimer = Math.max(0.36, baseInterval / Math.sqrt(speedMult));
       }
 
       // Update obstacles & check collision / near-miss
@@ -299,8 +372,8 @@ export const Game = () => {
 
         const dx = Math.abs(o.x - playerX);
         const dy = Math.abs(o.y - playerY);
-        const hitX = (o.w + playerW) * 0.42;
-        const hitY = (o.h + playerH) * 0.44;
+        const hitX = (o.w + playerW) * 0.45;
+        const hitY = (o.h + playerH) * 0.45;
 
         if (dx < hitX && dy < hitY) {
           const cleared = Math.min(Math.floor(elapsed / SECTOR_DURATION), sectors.length);
@@ -321,7 +394,7 @@ export const Game = () => {
         }
 
         // Near-miss bonus
-        if (!o.nearMissed && o.y > playerY && dx < hitX + 26 && dy < hitY + 26) {
+        if (!o.nearMissed && o.y > playerY && dx < hitX + 24 && dy < hitY + 24) {
           o.nearMissed = true;
           nearMisses += 1;
           score += 150;
@@ -388,8 +461,8 @@ export const Game = () => {
           ctx.fillStyle = '#f97316';
           ctx.beginPath();
           ctx.moveTo(o.x, o.y - 14);
-          ctx.lineTo(o.x - 13, o.y + 13);
-          ctx.lineTo(o.x + 13, o.y + 13);
+          ctx.lineTo(o.x - 14, o.y + 14);
+          ctx.lineTo(o.x + 14, o.y + 14);
           ctx.closePath();
           ctx.fill();
           ctx.fillStyle = '#ffffff';
@@ -397,45 +470,55 @@ export const Game = () => {
         } else {
           ctx.fillStyle = o.color;
           ctx.fillRect(o.x - o.w / 2, o.y - o.h / 2, o.w, o.h);
-          // Windshield
           ctx.fillStyle = 'rgba(15,23,42,0.75)';
-          ctx.fillRect(o.x - o.w / 2 + 4, o.y + o.h / 2 - 18, o.w - 8, 10);
-          // Taillights
+          ctx.fillRect(o.x - o.w / 2 + 5, o.y + o.h / 2 - 18, o.w - 10, 10);
           ctx.fillStyle = '#ef4444';
-          ctx.fillRect(o.x - o.w / 2 + 3, o.y - o.h / 2, 7, 4);
-          ctx.fillRect(o.x + o.w / 2 - 10, o.y - o.h / 2, 7, 4);
+          ctx.fillRect(o.x - o.w / 2 + 4, o.y - o.h / 2, 8, 4);
+          ctx.fillRect(o.x + o.w / 2 - 12, o.y - o.h / 2, 8, 4);
         }
       }
 
-      // Player car (with slight drift tilt)
+      // Player car
       ctx.save();
       ctx.translate(playerX, playerY);
       ctx.rotate((vx / maxSpeed) * (isIce ? 0.28 : 0.14));
-      ctx.fillStyle = '#ff4500'; // Reddit orange drift car
+      ctx.fillStyle = '#ff4500';
       ctx.fillRect(-playerW / 2, -playerH / 2, playerW, playerH);
       ctx.fillStyle = '#0f172a';
-      ctx.fillRect(-playerW / 2 + 4, -playerH / 2 + 12, playerW - 8, 14);
-      // Headlights
+      ctx.fillRect(-playerW / 2 + 5, -playerH / 2 + 12, playerW - 10, 14);
       ctx.fillStyle = '#fef08a';
-      ctx.fillRect(-playerW / 2 + 3, -playerH / 2, 7, 4);
-      ctx.fillRect(playerW / 2 - 10, -playerH / 2, 7, 4);
+      ctx.fillRect(-playerW / 2 + 4, -playerH / 2, 8, 4);
+      ctx.fillRect(playerW / 2 - 12, -playerH / 2, 8, 4);
       ctx.restore();
 
-      // Midnight Fog overlay (headlight spotlight cone)
+      // Midnight Fog overlay
       if (sector.hazard === 'fog') {
         const grad = ctx.createRadialGradient(
           playerX,
           playerY - 60,
-          45,
+          48,
           playerX,
           playerY - 60,
-          230
+          235
         );
         grad.addColorStop(0, 'rgba(15,23,42,0)');
         grad.addColorStop(0.65, 'rgba(15,23,42,0.72)');
         grad.addColorStop(1, 'rgba(15,23,42,0.95)');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      }
+
+      // Sector Transition Banner
+      if (bannerAlpha > 0) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, bannerAlpha);
+        ctx.fillStyle = 'rgba(9, 11, 16, 0.78)';
+        ctx.fillRect(ROAD_LEFT, 86, ROAD_W, 34);
+        ctx.font = 'bold 14px monospace';
+        ctx.fillStyle = '#fb923c';
+        ctx.textAlign = 'center';
+        ctx.fillText(bannerText, CANVAS_W / 2, 108);
+        ctx.restore();
       }
 
       // Floating Near-Miss text
@@ -450,14 +533,26 @@ export const Game = () => {
     };
 
     rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [phase, mode, dailyState, finishRun]);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [phase, mode, runKey, finishRun]);
 
   const startRun = (nextMode: 'daily' | 'endless') => {
     keysRef.current = { left: false, right: false };
+    setHud({
+      score: 0,
+      sectorIndex: 0,
+      sectorLabel: sectorsRef.current[0]?.label ?? 'Open Highway',
+      addedBy: sectorsRef.current[0]?.addedBy,
+      nearMisses: 0,
+      progressPct: nextMode === 'endless' ? 100 : 0,
+    });
     setMode(nextMode);
     setSummary(null);
     setPhase('playing');
+    setRunKey((k) => k + 1);
   };
 
   const handleShareScore = async () => {
@@ -517,10 +612,12 @@ export const Game = () => {
       <div className="relative w-full max-w-[360px] rounded-xl overflow-hidden border border-zinc-800 shadow-2xl">
         <canvas
           ref={canvasRef}
+          tabIndex={0}
           width={CANVAS_W}
           height={CANVAS_H}
-          className="block w-full h-auto touch-none"
+          className="block w-full h-auto touch-none outline-none"
           onPointerDown={(e) => {
+            e.currentTarget.focus();
             const rect = e.currentTarget.getBoundingClientRect();
             const isLeft = e.clientX - rect.left < rect.width / 2;
             keysRef.current.left = isLeft;
