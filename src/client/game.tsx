@@ -203,7 +203,7 @@ export const Game = () => {
     let lastTime = performance.now();
 
     const getSectorAt = (t: number): { sector: SectorConfig; rawIndex: number } => {
-      const rawIndex = Math.floor(t / SECTOR_DURATION);
+      const rawIndex = Math.max(0, Math.floor(t / SECTOR_DURATION));
       if (mode === 'daily') {
         return {
           sector: sectors[Math.min(rawIndex, sectors.length - 1)]!,
@@ -291,7 +291,7 @@ export const Game = () => {
 
     const step = (now: number) => {
       if (cancelled) return;
-      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      const dt = Math.max(0, Math.min((now - lastTime) / 1000, 0.05));
       lastTime = now;
 
       elapsed += dt;
