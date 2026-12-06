@@ -1,73 +1,55 @@
 import { Hono } from 'hono';
-import { context, reddit, redis } from '@devvit/web/server';
-import { getUtcDateKey } from '../core/post';
+import { context, redis, reddit } from '@devvit/web/server';
 import type {
-  CompleteRunRequest,
   DailyStateResponse,
   HazardType,
   SectorConfig,
-  ShareScoreRequest,
 } from '../../shared/types/game';
 
 export const api = new Hono();
 
-const DEFAULT_POOL: Array<{ hazard: HazardType; label: string }> = [
-  { hazard: 'trucks', label: 'Semi-Truck Convoy' },
-  { hazard: 'fog', label: 'Midnight Fog' },
-  { hazard: 'cones', label: 'Roadwork Chicane' },
-  { hazard: 'ice', label: 'Black Ice Drift' },
-  { hazard: 'fast', label: 'Speed Trap' },
+const DEFAULT_SECTORS: SectorConfig[] = [
+  { index: 0, hazard: 'normal', label: 'Open Highway' },
+  { index: 1, hazard: 'cones', label: 'Roadwork Chicane' },
+  { index: 2, hazard: 'fast', label: 'Speed Trap' },
+  { index: 3, hazard: 'fog', label: 'Midnight Fog' },
+  { index: 4, hazard: 'fast', label: 'Final Stretch' },
 ];
 
-function hashDate(dateKey: string): number {
-  let hash = 0;
-  for (let i = 0; i < dateKey.length; i++) {
-    hash = (hash * 31 + dateKey.charCodeAt(i)) >>> 0;
-  }
-  return hash;
+const HAZARD_LABELS: Record<HazardType, string> = {
+  normal: 'Open Highway',
+  trucks: 'Big Rig Convoy',
+  fog: 'Midnight Fog',
+  fast: 'Speed Trap',
+  cones: 'Roadwork Chicane',
+  ice: 'Black Ice Drift',
+};
+
+function getUtcDateKey(date = new Date()): string {
+  return date.toISOString().slice(0, 10);
 }
 
-function buildDailySectors(
-  dateKey: string,
-  mutations: Array<{ hazard: HazardType; label: string; addedBy?: string }>
-): SectorConfig[] {
-  const seed = hashDate(dateKey);
+function getYesterdayDateKey(): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - 1);
+  return getUtcDateKey(d);
+}
 
-  // Sector 0: Clean warm-up highway so players grasp steering in 3 seconds
-  const sectors: SectorConfig[] = [
-    { index: 0, hazard: 'normal', label: 'Open Highway' },
-  ];
-
-  // Sectors 1–3: Community !comment mutations first, deterministic daily fallbacks otherwise
-  for (let i = 0; i < 3; i++) {
-    const mut = mutations[i];
-    if (mut) {
-      sectors.push({
-        index: i + 1,
-        hazard: mut.hazard,
-        label: mut.label,
-        addedBy: mut.addedBy,
-      });
-    } else {
-      const pick = DEFAULT_POOL[(seed + i * 2) % DEFAULT_POOL.length]!;
-      sectors.push({
-        index: i + 1,
-        hazard: pick.hazard,
-        label: pick.label,
-      });
+async function loadDailySectors(postId: string, dateKey: string): Promise<SectorConfig[]> {
+  const raw = await redis.get(`post:${postId}:sectors:${dateKey}`);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as SectorConfig[];
+      if (Array.isArray(parsed) && parsed.length === 5) {
+        return parsed;
+      }
+    } catch {
+      // Fall back to defaults if malformed
     }
   }
-
-  // Sector 4: High-energy finish sprint
-  sectors.push({ index: 4, hazard: 'fast', label: 'Final Stretch' });
-
-  return sectors;
-}
-
-function getYesterdayUtcKey(dateKey: string): string {
-  const d = new Date(`${dateKey}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() - 1);
-  return d.toISOString().slice(0, 10);
+  const seeded = DEFAULT_SECTORS.map((s) => ({ ...s }));
+  await redis.set(`post:${postId}:sectors:${dateKey}`, JSON.stringify(seeded));
+  return seeded;
 }
 
 api.get('/state', async (c) => {
@@ -76,35 +58,40 @@ api.get('/state', async (c) => {
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
     const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
 
-    const [mutationsRaw, streakRaw, lastDate, bestDailyRaw, bestEndlessRaw, runsRaw] =
-      await Promise.all([
-        redis.get(`post:${postId}:mutations`),
-        redis.get(`user:${username}:streak`),
-        redis.get(`user:${username}:lastDate`),
-        redis.get(`user:${username}:daily:${dateKey}:best`),
-        redis.get(`user:${username}:endless:best`),
-        redis.get(`post:${postId}:runs`),
-      ]);
+    await redis.set(`post:${postId}:dateKey`, dateKey);
 
-    const mutations = mutationsRaw ? JSON.parse(mutationsRaw) : [];
-    const sectors = buildDailySectors(dateKey, mutations);
+    const sectors = await loadDailySectors(postId, dateKey);
 
-    const payload: DailyStateResponse = {
-      dateKey,
+    const [
+      streakRaw,
+      bestDailyRaw,
+      bestEndlessRaw,
+      completedRaw,
+      communityRunsRaw,
+    ] = await Promise.all([
+      redis.get(`user:${username}:streak`),
+      redis.get(`user:${username}:bestDaily:${dateKey}`),
+      redis.get(`user:${username}:bestEndless`),
+      redis.get(`user:${username}:completed:${dateKey}`),
+      redis.get(`post:${postId}:communityRuns:${dateKey}`),
+    ]);
+
+    const response: DailyStateResponse = {
       postId,
       username,
+      dateKey,
       sectors,
-      userStreak: streakRaw ? Number(streakRaw) : 0,
-      bestDailyScore: bestDailyRaw ? Number(bestDailyRaw) : null,
-      bestEndlessScore: bestEndlessRaw ? Number(bestEndlessRaw) : 0,
-      hasCompletedToday: lastDate === dateKey,
-      communityRuns: runsRaw ? Number(runsRaw) : 0,
+      userStreak: streakRaw ? Number(streakRaw) || 0 : 0,
+      bestDailyScore: bestDailyRaw !== null ? Number(bestDailyRaw) || 0 : null,
+      bestEndlessScore: bestEndlessRaw !== null ? Number(bestEndlessRaw) || 0 : 0,
+      hasCompletedToday: completedRaw === 'true',
+      communityRuns: communityRunsRaw ? Number(communityRunsRaw) || 0 : 0,
     };
 
-    return c.json(payload);
+    return c.json(response);
   } catch (error) {
     console.error('GET /api/state error:', error);
-    return c.json({ status: 'error', message: 'Failed to load daily state' }, 500);
+    return c.json({ error: 'Failed to load daily state' }, 500);
   }
 });
 
@@ -113,43 +100,89 @@ api.post('/complete', async (c) => {
     const postId = context.postId ?? 'dev-post';
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
     const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
-    const body = (await c.req.json()) as CompleteRunRequest;
 
-    let userStreak = Number((await redis.get(`user:${username}:streak`)) ?? '0');
-    let bestDailyScore: number | null = null;
-    let bestEndlessScore = Number((await redis.get(`user:${username}:endless:best`)) ?? '0');
-    let communityRuns = Number((await redis.get(`post:${postId}:runs`)) ?? '0');
+    const body = (await c.req.json()) as {
+      mode?: 'daily' | 'endless';
+      score?: number;
+      sectorsCleared?: number;
+      nearMisses?: number;
+      survived?: boolean;
+    };
 
-    if (body.mode === 'daily') {
-      communityRuns = await redis.incrBy(`post:${postId}:runs`, 1);
+    const mode = body.mode === 'endless' ? 'endless' : 'daily';
+    const score = Math.max(0, Math.round(Number(body.score) || 0));
 
-      const prevBestRaw = await redis.get(`user:${username}:daily:${dateKey}:best`);
-      const prevBest = prevBestRaw ? Number(prevBestRaw) : -1;
-      bestDailyScore = Math.max(prevBest, body.score);
-      await redis.set(`user:${username}:daily:${dateKey}:best`, String(bestDailyScore));
+    const communityRunsKey = `post:${postId}:communityRuns:${dateKey}`;
+    const currentCommunityRuns = Number((await redis.get(communityRunsKey)) ?? '0') || 0;
+    const nextCommunityRuns = currentCommunityRuns + 1;
+    await redis.set(communityRunsKey, String(nextCommunityRuns));
 
-      const lastDate = await redis.get(`user:${username}:lastDate`);
-      if (lastDate !== dateKey) {
-        const yesterday = getYesterdayUtcKey(dateKey);
-        userStreak = lastDate === yesterday ? userStreak + 1 : 1;
+    const prevBestDailyRaw = await redis.get(`user:${username}:bestDaily:${dateKey}`);
+    const prevBestEndlessRaw = await redis.get(`user:${username}:bestEndless`);
+    let bestDailyScore = prevBestDailyRaw !== null ? Number(prevBestDailyRaw) || 0 : null;
+    let bestEndlessScore = prevBestEndlessRaw !== null ? Number(prevBestEndlessRaw) || 0 : null;
+
+    let userStreak = Number((await redis.get(`user:${username}:streak`)) ?? '0') || 0;
+
+    if (mode === 'daily') {
+      bestDailyScore = bestDailyScore === null ? score : Math.max(bestDailyScore, score);
+      await redis.set(`user:${username}:bestDaily:${dateKey}`, String(bestDailyScore));
+
+      const alreadyCompleted = (await redis.get(`user:${username}:completed:${dateKey}`)) === 'true';
+      if (!alreadyCompleted) {
+        const lastPlayedDate = await redis.get(`user:${username}:lastPlayedDate`);
+        if (lastPlayedDate === getYesterdayDateKey()) {
+          userStreak += 1;
+        } else if (lastPlayedDate !== dateKey) {
+          userStreak = 1;
+        }
         await redis.set(`user:${username}:streak`, String(userStreak));
-        await redis.set(`user:${username}:lastDate`, dateKey);
+        await redis.set(`user:${username}:lastPlayedDate`, dateKey);
+        await redis.set(`user:${username}:completed:${dateKey}`, 'true');
       }
+
+      const lbKey = `post:${postId}:lb:${dateKey}`;
+      await redis.zAdd(lbKey, { score: bestDailyScore, member: username });
     } else {
-      bestEndlessScore = Math.max(bestEndlessScore, body.score);
-      await redis.set(`user:${username}:endless:best`, String(bestEndlessScore));
+      bestEndlessScore = bestEndlessScore === null ? score : Math.max(bestEndlessScore, score);
+      await redis.set(`user:${username}:bestEndless`, String(bestEndlessScore));
     }
 
     return c.json({
-      status: 'ok',
+      ok: true,
       userStreak,
       bestDailyScore,
       bestEndlessScore,
-      communityRuns,
+      communityRuns: nextCommunityRuns,
+      hasCompletedToday: mode === 'daily' ? true : undefined,
     });
   } catch (error) {
     console.error('POST /api/complete error:', error);
-    return c.json({ status: 'error', message: 'Failed to save run' }, 500);
+    return c.json({ error: 'Failed to save run completion' }, 500);
+  }
+});
+
+api.get('/leaderboard', async (c) => {
+  try {
+    const postId = context.postId ?? 'dev-post';
+    const username = (await reddit.getCurrentUsername()) ?? 'driver';
+    const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
+    const lbKey = `post:${postId}:lb:${dateKey}`;
+
+    const rawEntries = await redis.zRange(lbKey, 0, 49, { by: 'rank' });
+    const sorted = [...rawEntries].reverse();
+    const top = sorted.slice(0, 5).map((item) => ({
+      username: item.member,
+      score: item.score,
+    }));
+
+    const foundIdx = sorted.findIndex((item) => item.member === username);
+    const rank = foundIdx >= 0 ? foundIdx + 1 : null;
+
+    return c.json({ top, rank });
+  } catch (error) {
+    console.error('GET /api/leaderboard error:', error);
+    return c.json({ top: [], rank: null });
   }
 });
 
@@ -157,48 +190,59 @@ api.post('/share', async (c) => {
   try {
     const postId = context.postId;
     if (!postId) {
-      return c.json({ status: 'error', message: 'Missing postId' }, 400);
+      return c.json({ error: 'Missing postId in context' }, 400);
     }
 
-    const body = (await c.req.json()) as ShareScoreRequest;
+    const username = (await reddit.getCurrentUsername()) ?? 'driver';
     const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
-    let pinnedCommentId = await redis.get(`post:${postId}:pinnedCommentId`);
 
-    // Fallback: create the pinned score thread if this post predates our post.ts update
+    const body = (await c.req.json()) as {
+      score?: number;
+      sectorsCleared?: number;
+      nearMisses?: number;
+      sectorIcons?: string;
+    };
+
+    const pinnedKey = `post:${postId}:pinnedCommentId`;
+    let pinnedCommentId = await redis.get(pinnedKey);
+
     if (!pinnedCommentId) {
-      const pinned = await reddit.submitComment({
-        id: postId,
-        text: `**🏁 Daily Dr1ft (${dateKey}) — Score Thread**\n\nReply with your Daily Dr1ft runs here!`,
+      const pinnedComment = await reddit.submitComment({
+        id: postId as `t3_${string}`,
+        text: `🏁 **Daily Dr1ft — ${dateKey} Official Score Thread**\n\nReply with your run results or drop \`!trucks\`, \`!fog\`, \`!ice\`, \`!cones\`, or \`!fast\` in the post comments to mutate today's road!`,
       });
-      await pinned.distinguish(true);
-      pinnedCommentId = pinned.id;
-      await redis.set(`post:${postId}:pinnedCommentId`, pinnedCommentId);
+      pinnedCommentId = pinnedComment.id;
+      await redis.set(pinnedKey, pinnedCommentId);
     }
 
     const scoreText =
-      `**Daily Dr1ft • ${dateKey}**\n` +
-      `${body.sectorIcons}\n` +
-      `Score: **${body.score}** | Sectors: **${body.sectorsCleared}/5** | Near-Misses: **${body.nearMisses}**`;
+      `**Daily Drift • ${dateKey}**\n` +
+      `${body.sectorIcons ?? '🛣️'}\n` +
+      `u/${username} — Score: **${Math.round(Number(body.score) || 0)}** | Sectors: **${Math.round(Number(body.sectorsCleared) || 0)}/5** | Near-Misses: **${Math.round(Number(body.nearMisses) || 0)}**`;
 
     await reddit.submitComment({
       id: pinnedCommentId as `t1_${string}`,
       text: scoreText,
-      runAs: 'USER',
     });
 
-    return c.json({ status: 'shared' });
+    return c.json({ ok: true, pinnedCommentId });
   } catch (error) {
     console.error('POST /api/share error:', error);
-    return c.json({ status: 'error', message: 'Failed to share score' }, 500);
+    return c.json({ error: 'Failed to share score' }, 500);
   }
 });
 
 api.post('/subscribe', async (c) => {
   try {
-    await reddit.subscribeToCurrentSubreddit();
-    return c.json({ status: 'subscribed' });
+    const username = (await reddit.getCurrentUsername()) ?? 'driver';
+    const postId = context.postId ?? 'dev-post';
+    await redis.hSet('subscribers:daily', { [username]: 'true' });
+    await redis.set(`user:${username}:subscribedPost:${postId}`, 'true');
+    return c.json({ ok: true });
   } catch (error) {
     console.error('POST /api/subscribe error:', error);
-    return c.json({ status: 'error', message: 'Failed to subscribe' }, 500);
+    return c.json({ error: 'Failed to subscribe' }, 500);
   }
 });
+
+export { HAZARD_LABELS };
