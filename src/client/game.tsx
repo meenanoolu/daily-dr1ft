@@ -62,8 +62,7 @@ export const Game = () => {
   const sectorsRef = useRef<SectorConfig[]>(FALLBACK_SECTORS);
 
   const [mode, setMode] = useState<'daily' | 'endless'>('daily');
-  const [phase, setPhase] = useState<'playing' | 'ended'>('playing');
-  const [hasFocus, setHasFocus] = useState<boolean>(() => document.hasFocus());
+  const [phase, setPhase] = useState<'ready' | 'playing' | 'ended'>('ready');
   const [runKey, setRunKey] = useState(0);
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const [hud, setHud] = useState({
@@ -89,6 +88,11 @@ export const Game = () => {
           setDailyState(data);
           if (data.sectors?.length) {
             sectorsRef.current = data.sectors;
+            setHud((prev) => ({
+              ...prev,
+              sectorLabel: data.sectors[0]?.label ?? prev.sectorLabel,
+              addedBy: data.sectors[0]?.addedBy,
+            }));
           }
         }
       })
@@ -98,7 +102,7 @@ export const Game = () => {
     };
   }, []);
 
-  // Robust keyboard listeners + auto-focus tracking
+  // Robust keyboard listeners (prevent scroll + clear on blur)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -116,29 +120,16 @@ export const Game = () => {
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keysRef.current.left = false;
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keysRef.current.right = false;
     };
-    const onFocus = () => setHasFocus(true);
     const onBlur = () => {
       keysRef.current = { left: false, right: false };
-      setHasFocus(false);
     };
-
-    window.focus();
-    canvasRef.current?.focus({ preventScroll: true });
-    const focusTimer = window.setTimeout(() => {
-      window.focus();
-      canvasRef.current?.focus({ preventScroll: true });
-      setHasFocus(document.hasFocus());
-    }, 120);
 
     window.addEventListener('keydown', onKeyDown, { passive: false });
     window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
     return () => {
-      window.clearTimeout(focusTimer);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
     };
   }, []);
@@ -181,6 +172,64 @@ export const Game = () => {
     }
   }, []);
 
+  // Draw static start-line grid when waiting for player to launch
+  useEffect(() => {
+    if (phase !== 'ready') return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const playerX = CANVAS_W / 2;
+    const playerY = CANVAS_H - 96;
+    const playerW = 38;
+    const playerH = 60;
+
+    // Background & asphalt
+    ctx.fillStyle = '#111318';
+    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.fillStyle = '#1f232b';
+    ctx.fillRect(ROAD_LEFT, 0, ROAD_W, CANVAS_H);
+
+    // Shoulder stripes
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(ROAD_LEFT - 4, 0, 4, CANVAS_H);
+    ctx.fillRect(ROAD_LEFT + ROAD_W, 0, 4, CANVAS_H);
+
+    // Dashed lane dividers
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([22, 22]);
+    for (let lane = 1; lane < LANE_COUNT; lane++) {
+      const lx = ROAD_LEFT + lane * LANE_W;
+      ctx.beginPath();
+      ctx.moveTo(lx, 0);
+      ctx.lineTo(lx, CANVAS_H);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Checkered start line right ahead of the car
+    const lineY = playerY - playerH / 2 - 26;
+    const sq = 12;
+    const cols = Math.floor(ROAD_W / sq);
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < cols; col++) {
+        ctx.fillStyle = (row + col) % 2 === 0 ? '#f8fafc' : '#0f172a';
+        ctx.fillRect(ROAD_LEFT + col * sq, lineY + row * sq, sq, sq);
+      }
+    }
+
+    // Parked player car
+    ctx.fillStyle = '#ff4500';
+    ctx.fillRect(playerX - playerW / 2, playerY - playerH / 2, playerW, playerH);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(playerX - playerW / 2 + 5, playerY - playerH / 2 + 12, playerW - 10, 14);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(playerX - playerW / 2 + 4, playerY - playerH / 2, 8, 4);
+    ctx.fillRect(playerX + playerW / 2 - 12, playerY - playerH / 2, 8, 4);
+  }, [phase]);
+
   // Main 60fps Canvas driving loop
   useEffect(() => {
     if (phase !== 'playing') return;
@@ -189,7 +238,6 @@ export const Game = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Ensure keyboard focus stays inside the game iframe
     window.focus();
     canvas.focus({ preventScroll: true });
 
@@ -206,7 +254,7 @@ export const Game = () => {
     let score = 0;
     let nearMisses = 0;
     let roadOffset = 0;
-    let spawnTimer = 1.4; // Open-road grace period on run start
+    let spawnTimer = 0.8;
     let hudTimer = 0;
     let lastSectorIndex = -1;
     let bannerText = '';
@@ -292,7 +340,6 @@ export const Game = () => {
     const spawnWave = (hazard: HazardType, speedMult: number, sectorIdx: number) => {
       const primaryLane = Math.floor(Math.random() * LANE_COUNT);
 
-      // Gradually introduce straddling and 2-lane waves after Sector 1
       const straddleChance = sectorIdx === 0 ? 0 : Math.min(0.22, sectorIdx * 0.06);
       const doubleChance = sectorIdx === 0 ? 0 : Math.min(0.35, sectorIdx * 0.1);
 
@@ -301,7 +348,6 @@ export const Game = () => {
 
       if (!straddle && Math.random() < doubleChance) {
         const otherLane = (primaryLane + 1 + Math.floor(Math.random() * 2)) % LANE_COUNT;
-        // Larger vertical stagger (60–110px) so a 3-lane wall can never trap the player
         spawnSingle(otherLane, hazard, speedMult, 60 + Math.random() * 50, false);
       }
     };
@@ -314,7 +360,6 @@ export const Game = () => {
       elapsed += dt;
       const totalDailyTime = sectors.length * SECTOR_DURATION;
 
-      // Check daily finish line
       if (mode === 'daily' && elapsed >= totalDailyTime) {
         const icons = sectors.map((s) => HAZARD_ICON[s.hazard]).join('') + '🏁';
         void finishRun({
@@ -341,13 +386,11 @@ export const Game = () => {
       const isIce = sector.hazard === 'ice';
       const isFast = sector.hazard === 'fast';
 
-      // Progressive speed ramp: gentle in Sector 1, steadily faster each sector
       const baseRamp = 0.88 + Math.min(rawIndex, 4) * 0.1;
       const hazardBoost = isFast ? 0.2 : sector.hazard === 'fog' ? 0.05 : 0;
       const endlessBoost = mode === 'endless' ? Math.min(elapsed * 0.014, 0.85) : 0;
       const speedMult = baseRamp + hazardBoost + endlessBoost;
 
-      // Steering physics (slippery inertia on ice!)
       const accel = isIce ? 640 : 1950;
       const friction = isIce ? 0.96 : 0.82;
       const maxSpeed = isIce ? 350 : 300;
@@ -370,11 +413,9 @@ export const Game = () => {
         vx = 0;
       }
 
-      // Score & road scroll
       score += dt * 45 * speedMult;
       roadOffset = (roadOffset + 340 * speedMult * dt) % 44;
 
-      // Spawn waves
       spawnTimer -= dt;
       if (spawnTimer <= 0) {
         spawnWave(sector.hazard, speedMult, rawIndex);
@@ -383,7 +424,6 @@ export const Game = () => {
         spawnTimer = Math.max(0.42, (sectorBase + hazardAdj) / Math.sqrt(speedMult));
       }
 
-      // Update obstacles & check collision / near-miss
       for (let i = obstacles.length - 1; i >= 0; i--) {
         const o = obstacles[i]!;
         o.y += o.speed * dt;
@@ -411,7 +451,6 @@ export const Game = () => {
           return;
         }
 
-        // Near-miss bonus
         if (!o.nearMissed && o.y > playerY && dx < hitX + 24 && dy < hitY + 24) {
           o.nearMissed = true;
           nearMisses += 1;
@@ -424,7 +463,6 @@ export const Game = () => {
         }
       }
 
-      // Update floating texts
       for (let i = floats.length - 1; i >= 0; i--) {
         const f = floats[i]!;
         f.y -= 48 * dt;
@@ -432,7 +470,6 @@ export const Game = () => {
         if (f.alpha <= 0) floats.splice(i, 1);
       }
 
-      // Sync HUD at ~10fps
       hudTimer += dt;
       if (hudTimer >= 0.1) {
         hudTimer = 0;
@@ -450,16 +487,13 @@ export const Game = () => {
       ctx.fillStyle = isIce ? '#0f172a' : '#111318';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-      // Road asphalt
       ctx.fillStyle = isIce ? '#1e293b' : '#1f232b';
       ctx.fillRect(ROAD_LEFT, 0, ROAD_W, CANVAS_H);
 
-      // Road shoulder stripes
       ctx.fillStyle = isFast ? '#ef4444' : isIce ? '#38bdf8' : '#f97316';
       ctx.fillRect(ROAD_LEFT - 4, 0, 4, CANVAS_H);
       ctx.fillRect(ROAD_LEFT + ROAD_W, 0, 4, CANVAS_H);
 
-      // Dashed lane dividers
       ctx.strokeStyle = isIce ? 'rgba(125,211,252,0.45)' : 'rgba(255,255,255,0.22)';
       ctx.lineWidth = 3;
       ctx.setLineDash([22, 22]);
@@ -473,7 +507,6 @@ export const Game = () => {
       }
       ctx.setLineDash([]);
 
-      // Obstacles
       for (const o of obstacles) {
         if (o.kind === 'cone') {
           ctx.fillStyle = '#f97316';
@@ -496,7 +529,6 @@ export const Game = () => {
         }
       }
 
-      // Player car
       ctx.save();
       ctx.translate(playerX, playerY);
       ctx.rotate((vx / maxSpeed) * (isIce ? 0.28 : 0.14));
@@ -509,7 +541,6 @@ export const Game = () => {
       ctx.fillRect(playerW / 2 - 12, -playerH / 2, 8, 4);
       ctx.restore();
 
-      // Midnight Fog overlay
       if (sector.hazard === 'fog') {
         const grad = ctx.createRadialGradient(
           playerX,
@@ -526,7 +557,6 @@ export const Game = () => {
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
       }
 
-      // Sector Transition Banner
       if (bannerAlpha > 0) {
         ctx.save();
         ctx.globalAlpha = Math.min(1, bannerAlpha);
@@ -539,7 +569,6 @@ export const Game = () => {
         ctx.restore();
       }
 
-      // Floating Near-Miss text
       ctx.font = 'bold 13px monospace';
       ctx.textAlign = 'center';
       for (const f of floats) {
@@ -639,7 +668,10 @@ export const Game = () => {
           onPointerDown={(e) => {
             window.focus();
             e.currentTarget.focus({ preventScroll: true });
-            setHasFocus(true);
+            if (phase === 'ready') {
+              startRun('daily');
+              return;
+            }
             const rect = e.currentTarget.getBoundingClientRect();
             const isLeft = e.clientX - rect.left < rect.width / 2;
             keysRef.current.left = isLeft;
@@ -653,19 +685,25 @@ export const Game = () => {
           }}
         />
 
-        {/* Non-blocking focus pill if browser withholds iframe focus */}
-        {phase === 'playing' && !hasFocus && (
-          <button
-            type="button"
+        {/* Start-Line Launch Prompt */}
+        {phase === 'ready' && (
+          <div
             onClick={() => {
               window.focus();
               canvasRef.current?.focus({ preventScroll: true });
-              setHasFocus(true);
+              startRun('daily');
             }}
-            className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-zinc-950/85 border border-orange-500/60 text-orange-300 text-[11px] font-mono whitespace-nowrap cursor-pointer shadow-lg"
+            className="absolute inset-0 flex flex-col items-center justify-center pb-24 cursor-pointer"
           >
-            Click road to enable ← / → keys
-          </button>
+            <div className="px-4 py-2.5 rounded-xl bg-zinc-950/85 border border-orange-500/60 shadow-xl text-center">
+              <div className="text-sm font-black tracking-wider text-white">
+                CLICK ANYWHERE TO LAUNCH
+              </div>
+              <div className="text-[11px] font-mono text-zinc-400 mt-0.5">
+                ← / → or A / D • Hold Left / Right on mobile
+              </div>
+            </div>
+          </div>
         )}
 
         {/* End Screen Overlay */}
