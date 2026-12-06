@@ -63,6 +63,7 @@ export const Game = () => {
 
   const [mode, setMode] = useState<'daily' | 'endless'>('daily');
   const [phase, setPhase] = useState<'playing' | 'ended'>('playing');
+  const [hasFocus, setHasFocus] = useState<boolean>(() => document.hasFocus());
   const [runKey, setRunKey] = useState(0);
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const [hud, setHud] = useState({
@@ -97,7 +98,7 @@ export const Game = () => {
     };
   }, []);
 
-  // Robust keyboard listeners (prevent scroll + clear on blur)
+  // Robust keyboard listeners + auto-focus tracking
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -115,16 +116,29 @@ export const Game = () => {
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keysRef.current.left = false;
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keysRef.current.right = false;
     };
+    const onFocus = () => setHasFocus(true);
     const onBlur = () => {
       keysRef.current = { left: false, right: false };
+      setHasFocus(false);
     };
+
+    window.focus();
+    canvasRef.current?.focus({ preventScroll: true });
+    const focusTimer = window.setTimeout(() => {
+      window.focus();
+      canvasRef.current?.focus({ preventScroll: true });
+      setHasFocus(document.hasFocus());
+    }, 120);
 
     window.addEventListener('keydown', onKeyDown, { passive: false });
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('focus', onFocus);
     window.addEventListener('blur', onBlur);
     return () => {
+      window.clearTimeout(focusTimer);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('blur', onBlur);
     };
   }, []);
@@ -176,7 +190,8 @@ export const Game = () => {
     if (!ctx) return;
 
     // Ensure keyboard focus stays inside the game iframe
-    canvas.focus();
+    window.focus();
+    canvas.focus({ preventScroll: true });
 
     let cancelled = false;
     const sectors = sectorsRef.current;
@@ -191,7 +206,7 @@ export const Game = () => {
     let score = 0;
     let nearMisses = 0;
     let roadOffset = 0;
-    let spawnTimer = 0.55;
+    let spawnTimer = 1.4; // Open-road grace period on run start
     let hudTimer = 0;
     let lastSectorIndex = -1;
     let bannerText = '';
@@ -223,7 +238,6 @@ export const Game = () => {
       yOffset = 0,
       forceDivider = false
     ) => {
-      // Slightly jitter X or occasionally straddle a lane divider so players can't park on the line
       let x = ROAD_LEFT + lane * LANE_W + LANE_W / 2;
       if (forceDivider) {
         const divider = lane === 0 ? 1 : 2;
@@ -275,17 +289,20 @@ export const Game = () => {
       });
     };
 
-    const spawnWave = (hazard: HazardType, speedMult: number) => {
+    const spawnWave = (hazard: HazardType, speedMult: number, sectorIdx: number) => {
       const primaryLane = Math.floor(Math.random() * LANE_COUNT);
 
-      // 25% chance to spawn a divider-straddling obstacle to break lane-line camping
-      const straddle = Math.random() < 0.25;
+      // Gradually introduce straddling and 2-lane waves after Sector 1
+      const straddleChance = sectorIdx === 0 ? 0 : Math.min(0.22, sectorIdx * 0.06);
+      const doubleChance = sectorIdx === 0 ? 0 : Math.min(0.35, sectorIdx * 0.1);
+
+      const straddle = Math.random() < straddleChance;
       spawnSingle(primaryLane, hazard, speedMult, 0, straddle);
 
-      // 35% chance to spawn a second obstacle in another lane (always leaving at least 1 lane open)
-      if (!straddle && Math.random() < 0.35) {
+      if (!straddle && Math.random() < doubleChance) {
         const otherLane = (primaryLane + 1 + Math.floor(Math.random() * 2)) % LANE_COUNT;
-        spawnSingle(otherLane, hazard, speedMult, 28 + Math.random() * 45, false);
+        // Larger vertical stagger (60–110px) so a 3-lane wall can never trap the player
+        spawnSingle(otherLane, hazard, speedMult, 60 + Math.random() * 50, false);
       }
     };
 
@@ -324,9 +341,9 @@ export const Game = () => {
       const isIce = sector.hazard === 'ice';
       const isFast = sector.hazard === 'fast';
 
-      // Progressive speed ramp so Midnight Fog never feels like a sudden slowdown
-      const baseRamp = 1.0 + Math.min(rawIndex, 4) * 0.08;
-      const hazardBoost = isFast ? 0.22 : sector.hazard === 'fog' ? 0.06 : 0;
+      // Progressive speed ramp: gentle in Sector 1, steadily faster each sector
+      const baseRamp = 0.88 + Math.min(rawIndex, 4) * 0.1;
+      const hazardBoost = isFast ? 0.2 : sector.hazard === 'fog' ? 0.05 : 0;
       const endlessBoost = mode === 'endless' ? Math.min(elapsed * 0.014, 0.85) : 0;
       const speedMult = baseRamp + hazardBoost + endlessBoost;
 
@@ -360,9 +377,10 @@ export const Game = () => {
       // Spawn waves
       spawnTimer -= dt;
       if (spawnTimer <= 0) {
-        spawnWave(sector.hazard, speedMult);
-        const baseInterval = sector.hazard === 'cones' ? 0.56 : isFast ? 0.62 : 0.74;
-        spawnTimer = Math.max(0.36, baseInterval / Math.sqrt(speedMult));
+        spawnWave(sector.hazard, speedMult, rawIndex);
+        const sectorBase = Math.max(0.62, 1.05 - Math.min(rawIndex, 4) * 0.11);
+        const hazardAdj = sector.hazard === 'cones' ? -0.06 : isFast ? -0.04 : 0;
+        spawnTimer = Math.max(0.42, (sectorBase + hazardAdj) / Math.sqrt(speedMult));
       }
 
       // Update obstacles & check collision / near-miss
@@ -619,7 +637,9 @@ export const Game = () => {
           height={CANVAS_H}
           className="block w-full h-auto touch-none outline-none"
           onPointerDown={(e) => {
-            e.currentTarget.focus();
+            window.focus();
+            e.currentTarget.focus({ preventScroll: true });
+            setHasFocus(true);
             const rect = e.currentTarget.getBoundingClientRect();
             const isLeft = e.clientX - rect.left < rect.width / 2;
             keysRef.current.left = isLeft;
@@ -633,6 +653,21 @@ export const Game = () => {
           }}
         />
 
+        {/* Non-blocking focus pill if browser withholds iframe focus */}
+        {phase === 'playing' && !hasFocus && (
+          <button
+            type="button"
+            onClick={() => {
+              window.focus();
+              canvasRef.current?.focus({ preventScroll: true });
+              setHasFocus(true);
+            }}
+            className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-zinc-950/85 border border-orange-500/60 text-orange-300 text-[11px] font-mono whitespace-nowrap cursor-pointer shadow-lg"
+          >
+            Click road to enable ← / → keys
+          </button>
+        )}
+
         {/* End Screen Overlay */}
         {phase === 'ended' && summary && (
           <div className="absolute inset-0 bg-zinc-950/92 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center">
@@ -645,7 +680,9 @@ export const Game = () => {
             <div className="grid grid-cols-3 gap-2 w-full mb-4 text-xs font-mono">
               <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-2">
                 <div className="text-zinc-400">SECTORS</div>
-                <div className="text-white font-bold text-sm">{summary.mode === 'daily' ? `${summary.sectorsCleared}/5` : summary.sectorsCleared}</div>
+                <div className="text-white font-bold text-sm">
+                  {summary.mode === 'daily' ? `${summary.sectorsCleared}/5` : summary.sectorsCleared}
+                </div>
               </div>
               <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-2">
                 <div className="text-zinc-400">NEAR MISS</div>
