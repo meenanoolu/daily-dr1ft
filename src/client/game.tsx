@@ -300,7 +300,7 @@ export const Game = () => {
       // Check daily finish line
       if (mode === 'daily' && elapsed >= totalDailyTime) {
         const icons = sectors.map((s) => HAZARD_ICON[s.hazard]).join('') + '🏁';
-        finishRun({
+        void finishRun({
           mode: 'daily',
           score: Math.round(score + 500),
           sectorsCleared: sectors.length,
@@ -382,7 +382,7 @@ export const Game = () => {
               .slice(0, Math.max(1, cleared + 1))
               .map((s) => HAZARD_ICON[s.hazard])
               .join('') + '💥';
-          finishRun({
+          void finishRun({
             mode,
             score: Math.round(score),
             sectorsCleared: cleared,
@@ -580,7 +580,9 @@ export const Game = () => {
     try {
       const res = await fetch('/api/subscribe', { method: 'POST' });
       if (res.ok) setSubStatus('done');
-    } catch {}
+    } catch {
+      setSubStatus('idle');
+    }
   };
 
   return (
@@ -643,7 +645,7 @@ export const Game = () => {
             <div className="grid grid-cols-3 gap-2 w-full mb-4 text-xs font-mono">
               <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-2">
                 <div className="text-zinc-400">SECTORS</div>
-                <div className="text-white font-bold text-sm">{summary.sectorsCleared}/5</div>
+                <div className="text-white font-bold text-sm">{summary.mode === 'daily' ? `${summary.sectorsCleared}/5` : summary.sectorsCleared}</div>
               </div>
               <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-2">
                 <div className="text-zinc-400">NEAR MISS</div>
