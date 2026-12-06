@@ -1,60 +1,105 @@
 import './index.css';
 
-import { navigateTo } from '@devvit/web/client';
-import { context, requestExpandedMode } from '@devvit/web/client';
-import { StrictMode } from 'react';
+import { requestExpandedMode } from '@devvit/web/client';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import type { DailyStateResponse, HazardType } from '../shared/types/game';
+
+const HAZARD_META: Record<HazardType, { icon: string; badge: string }> = {
+  normal: { icon: '🛣️', badge: 'bg-zinc-800 text-zinc-200 border-zinc-700' },
+  trucks: { icon: '🚛', badge: 'bg-amber-950/80 text-amber-300 border-amber-700/60' },
+  fog: { icon: '🌫️', badge: 'bg-slate-800 text-slate-200 border-slate-600' },
+  fast: { icon: '⚡', badge: 'bg-rose-950/80 text-rose-300 border-rose-700/60' },
+  cones: { icon: '🚧', badge: 'bg-orange-950/80 text-orange-300 border-orange-700/60' },
+  ice: { icon: '🧊', badge: 'bg-cyan-950/80 text-cyan-300 border-cyan-700/60' },
+};
 
 export const Splash = () => {
+  const [state, setState] = useState<DailyStateResponse | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/state')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: DailyStateResponse | null) => {
+        if (active && data) setState(data);
+      })
+      .catch(() => {
+        // Keep splash playable even if state fetch is delayed
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
-    <div className="flex relative flex-col justify-center items-center min-h-screen gap-4 bg-white dark:bg-gray-900">
-      <img
-        className="object-contain w-1/2 max-w-[250px] mx-auto"
-        src="/snoo.png"
-        alt="Snoo"
-      />
-      <div className="flex flex-col items-center gap-2">
-        <h1 className="text-2xl font-bold text-center text-gray-900 dark:text-white">
-          Hey {context.username ?? 'user'} 👋
-        </h1>
-        <p className="text-base text-center text-gray-600 dark:text-gray-300">
-          Edit{' '}
-          <span className="bg-[#e5ebee] dark:bg-gray-700 px-1 py-0.5 rounded">
-            src/client/splash.tsx
-          </span>{' '}
-          to get started.
-        </p>
+    <div className="flex flex-col justify-between min-h-screen bg-[#0d0f12] text-zinc-100 p-4 sm:p-6 select-none">
+      {/* Top Bar */}
+      <div className="flex items-center justify-between text-xs font-mono tracking-wider text-zinc-400">
+        <span className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-200">
+          {state?.dateKey ?? 'TODAY'}
+        </span>
+        <div className="flex items-center gap-2">
+          {state && state.userStreak > 0 && (
+            <span className="px-2 py-1 rounded bg-orange-500/15 border border-orange-500/40 text-orange-300">
+              🔥 {state.userStreak}d streak
+            </span>
+          )}
+          <span className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800">
+            {state?.communityRuns ?? 0} runs
+          </span>
+        </div>
       </div>
-      <div className="flex items-center justify-center mt-5">
+
+      {/* Hero */}
+      <div className="flex flex-col items-center text-center my-4">
+        <div className="text-[11px] font-mono uppercase tracking-[0.25em] text-orange-400 mb-1">
+          5-Sector Community Highway
+        </div>
+        <h1 className="text-4xl sm:text-5xl font-black tracking-tight text-white">
+          DAILY <span className="text-orange-500">DR1FT</span>
+        </h1>
+        <p className="text-xs sm:text-sm text-zinc-400 mt-1.5 max-w-xs">
+          Weave through 5 daily sectors. Comment{' '}
+          <span className="font-mono text-zinc-200">!trucks !fog !ice !cones !fast</span> to mutate
+          today's road.
+        </p>
+
+        {/* Live Sector Strip */}
+        <div className="flex flex-wrap justify-center gap-1.5 mt-4 max-w-md">
+          {(state?.sectors ?? []).map((sector) => {
+            const meta = HAZARD_META[sector.hazard];
+            return (
+              <div
+                key={sector.index}
+                className={`flex items-center gap-1 px-2 py-1 rounded-md border text-[11px] font-medium ${meta.badge}`}
+                title={sector.addedBy ? `Mutated by u/${sector.addedBy}` : sector.label}
+              >
+                <span>{meta.icon}</span>
+                <span>{sector.label}</span>
+                {sector.addedBy && (
+                  <span className="text-[10px] opacity-75 font-mono">u/{sector.addedBy}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Primary CTA */}
+      <div className="flex flex-col items-center gap-2">
         <button
-          className="flex items-center justify-center bg-[#d93900] dark:bg-orange-600 text-white w-auto h-10 rounded-full cursor-pointer transition-colors px-4 hover:bg-[#c23300] dark:hover:bg-orange-700"
+          className="w-full max-w-xs py-3 px-6 rounded-xl bg-orange-600 hover:bg-orange-500 active:scale-[0.98] text-white font-bold text-base tracking-wide shadow-lg shadow-orange-950/50 cursor-pointer transition-all"
           onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
         >
-          Tap to Start
+          {state?.hasCompletedToday ? 'BEAT YOUR DAILY SCORE →' : 'DRIVE TODAY’S RUN →'}
         </button>
+        {state?.bestDailyScore !== null && state?.bestDailyScore !== undefined && (
+          <div className="text-xs font-mono text-zinc-400">
+            Today's Best: <span className="text-zinc-100 font-bold">{state.bestDailyScore}</span>
+          </div>
+        )}
       </div>
-      <footer className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-3 text-[0.8em] text-gray-600 dark:text-gray-400">
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://developers.reddit.com/docs')}
-        >
-          Docs
-        </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://www.reddit.com/r/Devvit')}
-        >
-          r/Devvit
-        </button>
-        <span className="text-gray-300 dark:text-gray-600">|</span>
-        <button
-          className="cursor-pointer hover:text-gray-900 dark:hover:text-white transition-colors"
-          onClick={() => navigateTo('https://discord.com/invite/R7yu2wh9Qz')}
-        >
-          Discord
-        </button>
-      </footer>
     </div>
   );
 };
