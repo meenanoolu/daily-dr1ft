@@ -2,6 +2,7 @@ import './index.css';
 
 import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { telemetry } from '@devvit/analytics/client/reddit';
 import type { DailyStateResponse, HazardType, SectorConfig } from '../shared/types/game';
 
 const CANVAS_W = 360;
@@ -76,7 +77,6 @@ const FALLBACK_SECTORS: SectorConfig[] = [
   { index: 4, hazard: 'fast', label: 'Final Stretch' },
 ];
 
-// Procedural Web Audio synthesizer (no external MP3s required)
 class SoundEngine {
   private ctx: AudioContext | null = null;
   public muted = false;
@@ -84,7 +84,9 @@ class SoundEngine {
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
     if (!this.ctx && typeof window !== 'undefined') {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
       }
@@ -194,7 +196,10 @@ export const Game = () => {
     try {
       const res = await fetch('/api/leaderboard');
       if (res.ok) {
-        const data = await res.json();
+        const data = (await res.json()) as {
+          top?: LeaderboardEntry[];
+          rank?: number | null;
+        };
         if (Array.isArray(data.top)) setLeaderboard(data.top);
         if (typeof data.rank === 'number') setUserRank(data.rank);
       }
@@ -203,9 +208,11 @@ export const Game = () => {
     }
   }, []);
 
-  // Load daily state & leaderboard from server
+  // Signal appReady once & load daily state + leaderboard
   useEffect(() => {
     let active = true;
+    void telemetry.appReady().catch(() => {});
+
     fetch('/api/state')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: DailyStateResponse | null) => {
@@ -276,10 +283,15 @@ export const Game = () => {
       setPhase('ended');
       setShareStatus('idle');
 
+      const journeyId = telemetry.getActiveJourneyId?.() ?? '';
+
       try {
         const res = await fetch('/api/complete', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(journeyId ? { 'x-devvit-journey-id': journeyId } : {}),
+          },
           body: JSON.stringify({
             mode: result.mode,
             score: result.score,
@@ -289,7 +301,16 @@ export const Game = () => {
           }),
         });
         if (res.ok) {
-          const updated = await res.json();
+          const updated = (await res.json()) as {
+            userStreak?: number;
+            bestDailyScore?: number | null;
+            bestEndlessScore?: number;
+            communityRuns?: number;
+            journeyId?: string;
+          };
+          if (updated.journeyId) {
+            telemetry.setJourneyId?.(updated.journeyId);
+          }
           setDailyState((prev) =>
             prev
               ? {
@@ -527,6 +548,7 @@ export const Game = () => {
 
       if (mode === 'daily' && elapsed >= totalDailyTime) {
         soundRef.current.playSectorUp();
+        void telemetry.progress({ progress: 1 }).catch(() => {});
         const icons = sectors.map((s) => HAZARD_ICON[s.hazard]).join('') + '🏁';
         void finishRun({
           mode: 'daily',
@@ -543,6 +565,8 @@ export const Game = () => {
       if (rawIndex !== lastSectorIndex) {
         if (lastSectorIndex !== -1) {
           soundRef.current.playSectorUp();
+          const pct = Math.min(0.95, rawIndex / sectors.length);
+          void telemetry.progress({ progress: pct }).catch(() => {});
         }
         lastSectorIndex = rawIndex;
         bannerText = `${HAZARD_ICON[sector.hazard]} ${sector.label.toUpperCase()}`;
@@ -582,7 +606,6 @@ export const Game = () => {
         vx = 0;
       }
 
-      // Leave skid marks when drifting sideways or on ice
       if (Math.abs(vx) > (isIce ? 75 : 175)) {
         skids.push({ x: playerX - 12, y: playerY + 24, alpha: 0.35 });
         skids.push({ x: playerX + 12, y: playerY + 24, alpha: 0.35 });
@@ -638,6 +661,9 @@ export const Game = () => {
           nearMisses += 1;
           score += 150;
           soundRef.current.playNearMiss();
+          void telemetry
+            .interaction({ action: 'near_miss', actionDetails: String(nearMisses) })
+            .catch(() => {});
           floats.push({ x: playerX, y: playerY - 36, text: 'NEAR MISS +150', alpha: 1 });
         }
 
@@ -687,16 +713,16 @@ export const Game = () => {
       ctx.fillStyle = isIce ? '#1e293b' : '#1f232b';
       ctx.fillRect(ROAD_LEFT, 0, ROAD_W, CANVAS_H);
 
-      // Speed lines during Speed Trap or high endless speeds
+      // High-contrast speed lines during Speed Trap or high endless speeds
       if (isFast || speedMult > 1.35) {
-        ctx.strokeStyle = 'rgba(255,255,255,0.12)';
-        ctx.lineWidth = 1.5;
-        for (let s = 0; s < 8; s++) {
-          const sx = ROAD_LEFT + 12 + ((s * 37) % (ROAD_W - 24));
-          const sy = ((roadOffset * 3 + s * 73) % CANVAS_H);
+        ctx.strokeStyle = isFast ? 'rgba(254, 202, 202, 0.28)' : 'rgba(255, 255, 255, 0.16)';
+        ctx.lineWidth = 2;
+        for (let s = 0; s < 10; s++) {
+          const sx = ROAD_LEFT + 10 + ((s * 31) % (ROAD_W - 20));
+          const sy = (roadOffset * 4 + s * 61) % CANVAS_H;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx, sy + 28);
+          ctx.lineTo(sx, sy + 36);
           ctx.stroke();
         }
       }
@@ -833,6 +859,7 @@ export const Game = () => {
 
   const startRun = (nextMode: 'daily' | 'endless') => {
     soundRef.current.unlock();
+    void telemetry.startJourney().catch(() => {});
     keysRef.current = { left: false, right: false };
     setHud({
       score: 0,
@@ -857,10 +884,16 @@ export const Game = () => {
   const handleShareScore = async () => {
     if (!summary || shareStatus === 'sharing' || shareStatus === 'shared') return;
     setShareStatus('sharing');
+    const journeyId = telemetry.getActiveJourneyId?.() ?? '';
+    void telemetry.interaction({ action: 'share_score', actionDetails: summary.mode }).catch(() => {});
+
     try {
       const res = await fetch('/api/share', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(journeyId ? { 'x-devvit-journey-id': journeyId } : {}),
+        },
         body: JSON.stringify({
           score: summary.score,
           sectorsCleared: summary.sectorsCleared,
@@ -876,6 +909,7 @@ export const Game = () => {
 
   const handleSubscribe = async () => {
     if (subStatus === 'done') return;
+    void telemetry.interaction({ action: 'subscribe_daily' }).catch(() => {});
     try {
       const res = await fetch('/api/subscribe', { method: 'POST' });
       if (res.ok) setSubStatus('done');
@@ -1002,7 +1036,7 @@ export const Game = () => {
             {leaderboard.length > 0 && (
               <div className="w-full bg-zinc-900/90 border border-zinc-800 rounded-lg p-2 mb-3 text-left font-mono text-[11px]">
                 <div className="flex items-center justify-between text-zinc-400 mb-1">
-                  <span>TODAY'S TOP DRIVERS</span>
+                  <span>TODAY&apos;S TOP DRIVERS</span>
                   {userRank && <span className="text-orange-400">YOU #{userRank}</span>}
                 </div>
                 {leaderboard.slice(0, 5).map((entry, idx) => (

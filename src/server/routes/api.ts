@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { context, redis, reddit } from '@devvit/web/server';
+import { telemetry } from '@devvit/analytics/server/reddit';
 import type {
   DailyStateResponse,
   HazardType,
@@ -100,6 +101,7 @@ api.post('/complete', async (c) => {
     const postId = context.postId ?? 'dev-post';
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
     const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
+    const journeyId = c.req.header('x-devvit-journey-id') ?? '';
 
     const body = (await c.req.json()) as {
       mode?: 'daily' | 'endless';
@@ -111,6 +113,7 @@ api.post('/complete', async (c) => {
 
     const mode = body.mode === 'endless' ? 'endless' : 'daily';
     const score = Math.max(0, Math.round(Number(body.score) || 0));
+    const sectorsCleared = Math.max(0, Math.round(Number(body.sectorsCleared) || 0));
 
     const communityRunsKey = `post:${postId}:communityRuns:${dateKey}`;
     const currentCommunityRuns = Number((await redis.get(communityRunsKey)) ?? '0') || 0;
@@ -120,7 +123,7 @@ api.post('/complete', async (c) => {
     const prevBestDailyRaw = await redis.get(`user:${username}:bestDaily:${dateKey}`);
     const prevBestEndlessRaw = await redis.get(`user:${username}:bestEndless`);
     let bestDailyScore = prevBestDailyRaw !== null ? Number(prevBestDailyRaw) || 0 : null;
-    let bestEndlessScore = prevBestEndlessRaw !== null ? Number(prevBestEndlessRaw) || 0 : null;
+    let bestEndlessScore = prevBestEndlessRaw !== null ? Number(prevBestEndlessRaw) || 0 : 0;
 
     let userStreak = Number((await redis.get(`user:${username}:streak`)) ?? '0') || 0;
 
@@ -144,8 +147,24 @@ api.post('/complete', async (c) => {
       const lbKey = `post:${postId}:lb:${dateKey}`;
       await redis.zAdd(lbKey, { score: bestDailyScore, member: username });
     } else {
-      bestEndlessScore = bestEndlessScore === null ? score : Math.max(bestEndlessScore, score);
+      bestEndlessScore = Math.max(bestEndlessScore, score);
       await redis.set(`user:${username}:bestEndless`, String(bestEndlessScore));
+    }
+
+    // Non-blocking Devvit Journeys completion telemetry
+    if (journeyId) {
+      try {
+        await telemetry.endJourney({
+          journeyId,
+          complete: mode === 'daily' ? Boolean(body.survived) || sectorsCleared >= 5 : true,
+          game: {
+            win: mode === 'daily' ? Boolean(body.survived) : score >= 1000,
+            score,
+          },
+        });
+      } catch {
+        // Non-blocking in playtest/unapproved builds
+      }
     }
 
     return c.json({
@@ -155,6 +174,7 @@ api.post('/complete', async (c) => {
       bestEndlessScore,
       communityRuns: nextCommunityRuns,
       hasCompletedToday: mode === 'daily' ? true : undefined,
+      journeyId: journeyId || undefined,
     });
   } catch (error) {
     console.error('POST /api/complete error:', error);
