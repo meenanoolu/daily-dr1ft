@@ -49,17 +49,23 @@ triggers.post('/on-comment-create', async (c) => {
       return c.json({ status: 'no-command' });
     }
 
+    const command = COMMAND_MAP[matchedKey]!;
     const mutation = {
-      ...COMMAND_MAP[matchedKey],
+      ...command,
       addedBy: author,
       commentId,
       createdAt: Date.now(),
     };
 
-    // Store up to the latest 3 community mutations for sectors 2, 3, and 4
+    // Store up to the latest 3 community mutations for sectors 2, 3, and 4.
+    // Skip if this hazard is already live so the road cannot fill with three of the same type.
     const listKey = `post:${postId}:mutations`;
     const existingRaw = await redis.get(listKey);
-    const existing = existingRaw ? JSON.parse(existingRaw) : [];
+    const existing: Array<{ hazard?: string }> = existingRaw ? JSON.parse(existingRaw) : [];
+    if (existing.some((item) => item.hazard === command.hazard)) {
+      return c.json({ status: 'already_active', hazard: command.hazard });
+    }
+
     const updated = [mutation, ...existing].slice(0, 3);
 
     await redis.set(listKey, JSON.stringify(updated));
