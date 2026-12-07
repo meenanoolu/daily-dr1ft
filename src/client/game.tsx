@@ -33,13 +33,15 @@ const HAZARD_LABEL: Record<HazardType, string> = {
 
 const HAZARD_POOL: HazardType[] = ['cones', 'trucks', 'fog', 'fast', 'ice'];
 
+type ObstacleKind = 'car' | 'truck' | 'cone' | 'police' | 'barrier' | 'bike' | 'van';
+
 interface Obstacle {
   x: number;
   y: number;
   w: number;
   h: number;
   speed: number;
-  kind: 'car' | 'truck' | 'cone';
+  kind: ObstacleKind;
   color: string;
   colorDark: string;
   nearMissed: boolean;
@@ -230,7 +232,6 @@ class SoundEngine {
       kickOsc.stop(now + 0.095);
     }
 
-    // Softer triangle-wave lead so it grooves without fatigue
     const leadFreq = LEAD_NOTES[idx] ?? 0;
     if (leadFreq > 0) {
       const leadOsc = ctx.createOscillator();
@@ -439,6 +440,166 @@ function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
   ctx.fillStyle = '#f87171';
   ctx.fillRect(x + 4, y + o.h - 4, 7, 3);
   ctx.fillRect(x + o.w - 11, y + o.h - 4, 7, 3);
+  ctx.restore();
+}
+
+function drawPoliceInterceptor(ctx: CanvasRenderingContext2D, o: Obstacle, elapsed: number) {
+  const x = o.x - o.w / 2;
+  const y = o.y - o.h / 2;
+  const flash = Math.floor(elapsed * 10) % 2 === 0;
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 9);
+  ctx.fill();
+
+  // Sleek dark navy/black body
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, x, y, o.w, o.h, 9);
+  ctx.fill();
+
+  // White doors / center band
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(x + 1, y + 18, o.w - 2, 22);
+
+  // Windshields
+  ctx.fillStyle = '#1e293b';
+  drawRoundedRect(ctx, x + 5, y + 10, o.w - 10, 10, 3);
+  ctx.fill();
+  drawRoundedRect(ctx, x + 6, y + o.h - 15, o.w - 12, 7, 2);
+  ctx.fill();
+
+  // Flashing red & blue lightbar
+  ctx.save();
+  ctx.shadowBlur = 14;
+  ctx.shadowColor = flash ? '#ef4444' : '#3b82f6';
+  ctx.fillStyle = flash ? '#ef4444' : '#60a5fa';
+  ctx.fillRect(x + 6, y + 25, (o.w - 12) / 2, 5);
+
+  ctx.shadowColor = flash ? '#3b82f6' : '#ef4444';
+  ctx.fillStyle = flash ? '#60a5fa' : '#ef4444';
+  ctx.fillRect(o.x, y + 25, (o.w - 12) / 2, 5);
+  ctx.restore();
+
+  // Headlights & taillights
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(x + 4, y + 1, 6, 3);
+  ctx.fillRect(x + o.w - 10, y + 1, 6, 3);
+  ctx.fillStyle = '#f87171';
+  ctx.fillRect(x + 4, y + o.h - 4, 7, 3);
+  ctx.fillRect(x + o.w - 11, y + o.h - 4, 7, 3);
+}
+
+function drawDeliveryVan(ctx: CanvasRenderingContext2D, o: Obstacle) {
+  const x = o.x - o.w / 2;
+  const y = o.y - o.h / 2;
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+  drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 6);
+  ctx.fill();
+
+  // Boxy pearl-white / silver body
+  const grad = ctx.createLinearGradient(x, y, x + o.w, y);
+  grad.addColorStop(0, '#cbd5e1');
+  grad.addColorStop(0.5, '#f1f5f9');
+  grad.addColorStop(1, '#94a3b8');
+  ctx.fillStyle = grad;
+  drawRoundedRect(ctx, x, y, o.w, o.h, 6);
+  ctx.fill();
+
+  // Accent stripe along hood
+  ctx.fillStyle = o.color;
+  ctx.fillRect(x + 2, y + 16, o.w - 4, 4);
+
+  // Front windshield
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, x + 5, y + 6, o.w - 10, 9, 2);
+  ctx.fill();
+
+  // Roof vent square
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.3)';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(o.x - 7, o.y + 4, 14, 14);
+
+  // Headlights & taillights
+  ctx.fillStyle = '#fef08a';
+  ctx.fillRect(x + 4, y + 1, 6, 3);
+  ctx.fillRect(x + o.w - 10, y + 1, 6, 3);
+  ctx.fillStyle = '#f87171';
+  ctx.fillRect(x + 4, y + o.h - 4, 7, 3);
+  ctx.fillRect(x + o.w - 11, y + o.h - 4, 7, 3);
+}
+
+function drawStreetBike(ctx: CanvasRenderingContext2D, o: Obstacle) {
+  const x = o.x - o.w / 2;
+  const y = o.y - o.h / 2;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  drawRoundedRect(ctx, x + 2, y + 3, o.w, o.h, 6);
+  ctx.fill();
+
+  // Front & rear tires
+  ctx.fillStyle = '#090a12';
+  drawRoundedRect(ctx, o.x - 3.5, y, 7, 11, 3);
+  ctx.fill();
+  drawRoundedRect(ctx, o.x - 4, y + o.h - 11, 8, 11, 3);
+  ctx.fill();
+
+  // Sleek neon fairing
+  ctx.fillStyle = o.color;
+  drawRoundedRect(ctx, o.x - 6, y + 7, 12, o.h - 15, 5);
+  ctx.fill();
+
+  // Rider helmet
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(o.x, o.y + 2, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(o.x - 4, o.y - 2, 8, 3);
+
+  // Bright single headlight + red tail dot
+  ctx.fillStyle = '#fef9c3';
+  ctx.fillRect(o.x - 2.5, y + 1, 5, 3);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(o.x - 2.5, y + o.h - 3, 5, 2.5);
+}
+
+function drawRoadBarrier(ctx: CanvasRenderingContext2D, o: Obstacle, elapsed: number) {
+  const x = o.x - o.w / 2;
+  const y = o.y - o.h / 2;
+  const blink = Math.floor(elapsed * 6) % 2 === 0;
+
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 4);
+  ctx.fill();
+
+  // Yellow construction board
+  ctx.fillStyle = '#facc15';
+  drawRoundedRect(ctx, x, y, o.w, o.h, 4);
+  ctx.fill();
+
+  // Black hazard stripes
+  ctx.fillStyle = '#0f172a';
+  for (let sx = x + 4; sx < x + o.w - 6; sx += 11) {
+    ctx.beginPath();
+    ctx.moveTo(sx, y + o.h);
+    ctx.lineTo(sx + 5, y + o.h);
+    ctx.lineTo(sx + 9, y);
+    ctx.lineTo(sx + 4, y);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Blinking amber beacon lights on left & right ends
+  ctx.save();
+  ctx.shadowColor = '#f97316';
+  ctx.shadowBlur = blink ? 10 : 2;
+  ctx.fillStyle = blink ? '#ffedd5' : '#ea580c';
+  ctx.beginPath();
+  ctx.arc(x + 5, y + o.h / 2, 3, 0, Math.PI * 2);
+  ctx.arc(x + o.w - 5, y + o.h / 2, 3, 0, Math.PI * 2);
+  ctx.fill();
   ctx.restore();
 }
 
@@ -832,44 +993,157 @@ export const Game = () => {
     ) => {
       const x = ROAD_LEFT + lane * LANE_W + LANE_W / 2 + (Math.random() - 0.5) * 10;
       const roll = Math.random();
+      const baseSpeed = syncedSpeed ?? (260 + Math.random() * 45) * speedMult;
 
-      if (hazard === 'cones' && roll < 0.78) {
-        obstacles.push({
-          x,
-          y: -30 - yOffset,
-          w: 26,
-          h: 26,
-          speed: syncedSpeed ?? 275 * speedMult,
-          kind: 'cone',
-          color: '#f97316',
-          colorDark: '#c2410c',
-          nearMissed: false,
-        });
-        return;
+      // Roadwork Chicane: mix of cones (48%) and striped construction barricades (34%)
+      if (hazard === 'cones') {
+        if (roll < 0.48) {
+          obstacles.push({
+            x,
+            y: -30 - yOffset,
+            w: 26,
+            h: 26,
+            speed: baseSpeed,
+            kind: 'cone',
+            color: '#f97316',
+            colorDark: '#c2410c',
+            nearMissed: false,
+          });
+          return;
+        }
+        if (roll < 0.82) {
+          obstacles.push({
+            x,
+            y: -26 - yOffset,
+            w: 50,
+            h: 18,
+            speed: baseSpeed,
+            kind: 'barrier',
+            color: '#facc15',
+            colorDark: '#ca8a04',
+            nearMissed: false,
+          });
+          return;
+        }
       }
 
-      if (hazard === 'trucks' && roll < 0.65) {
-        obstacles.push({
-          x,
-          y: -95 - yOffset,
-          w: 44,
-          h: 102,
-          speed: syncedSpeed ?? 235 * speedMult,
-          kind: 'truck',
-          color: '#d97706',
-          colorDark: '#92400e',
-          nearMissed: false,
-        });
-        return;
+      // Big Rig Convoy: semi-trucks (62%) + delivery vans (22%)
+      if (hazard === 'trucks') {
+        if (roll < 0.62) {
+          obstacles.push({
+            x,
+            y: -95 - yOffset,
+            w: 44,
+            h: 102,
+            speed: syncedSpeed ?? 235 * speedMult,
+            kind: 'truck',
+            color: '#d97706',
+            colorDark: '#92400e',
+            nearMissed: false,
+          });
+          return;
+        }
+        if (roll < 0.84) {
+          const pal = TRAFFIC_PALETTES[Math.floor(Math.random() * TRAFFIC_PALETTES.length)]!;
+          obstacles.push({
+            x,
+            y: -70 - yOffset,
+            w: 40,
+            h: 72,
+            speed: baseSpeed,
+            kind: 'van',
+            color: pal.light,
+            colorDark: pal.dark,
+            nearMissed: false,
+          });
+          return;
+        }
       }
 
+      // Speed Trap: flashing police interceptors (38%) + sleek street bikes (26%)
+      if (hazard === 'fast') {
+        if (roll < 0.38) {
+          obstacles.push({
+            x,
+            y: -60 - yOffset,
+            w: 38,
+            h: 62,
+            speed: baseSpeed,
+            kind: 'police',
+            color: '#0f172a',
+            colorDark: '#020617',
+            nearMissed: false,
+          });
+          return;
+        }
+        if (roll < 0.64) {
+          const pal = TRAFFIC_PALETTES[Math.floor(Math.random() * TRAFFIC_PALETTES.length)]!;
+          obstacles.push({
+            x,
+            y: -46 - yOffset,
+            w: 20,
+            h: 42,
+            speed: baseSpeed,
+            kind: 'bike',
+            color: pal.light,
+            colorDark: pal.dark,
+            nearMissed: false,
+          });
+          return;
+        }
+      }
+
+      // General highway variety: street bikes (16%), delivery vans (20%), police (10%), sedans (54%)
       const pal = TRAFFIC_PALETTES[Math.floor(Math.random() * TRAFFIC_PALETTES.length)]!;
+      if (roll < 0.16) {
+        obstacles.push({
+          x,
+          y: -46 - yOffset,
+          w: 20,
+          h: 42,
+          speed: baseSpeed,
+          kind: 'bike',
+          color: pal.light,
+          colorDark: pal.dark,
+          nearMissed: false,
+        });
+        return;
+      }
+      if (roll < 0.36) {
+        obstacles.push({
+          x,
+          y: -70 - yOffset,
+          w: 40,
+          h: 72,
+          speed: baseSpeed,
+          kind: 'van',
+          color: pal.light,
+          colorDark: pal.dark,
+          nearMissed: false,
+        });
+        return;
+      }
+      if (roll < 0.46) {
+        obstacles.push({
+          x,
+          y: -60 - yOffset,
+          w: 38,
+          h: 62,
+          speed: baseSpeed,
+          kind: 'police',
+          color: '#0f172a',
+          colorDark: '#020617',
+          nearMissed: false,
+        });
+        return;
+      }
+
       obstacles.push({
         x,
         y: -60 - yOffset,
         w: 36,
         h: 58,
-        speed: syncedSpeed ?? (260 + Math.random() * 50) * speedMult,
+        speed: baseSpeed,
         kind: 'car',
         color: pal.light,
         colorDark: pal.dark,
@@ -1178,12 +1452,28 @@ export const Game = () => {
       ctx.setLineDash([]);
 
       for (const o of obstacles) {
-        if (o.kind === 'cone') {
-          drawArcadeCone(ctx, o);
-        } else if (o.kind === 'truck') {
-          drawSemiTruck(ctx, o);
-        } else {
-          drawTrafficCar(ctx, o);
+        switch (o.kind) {
+          case 'cone':
+            drawArcadeCone(ctx, o);
+            break;
+          case 'barrier':
+            drawRoadBarrier(ctx, o, elapsed);
+            break;
+          case 'truck':
+            drawSemiTruck(ctx, o);
+            break;
+          case 'van':
+            drawDeliveryVan(ctx, o);
+            break;
+          case 'police':
+            drawPoliceInterceptor(ctx, o, elapsed);
+            break;
+          case 'bike':
+            drawStreetBike(ctx, o);
+            break;
+          default:
+            drawTrafficCar(ctx, o);
+            break;
         }
       }
 
@@ -1416,7 +1706,7 @@ export const Game = () => {
             {leaderboard.length > 0 && (
               <div className="w-full bg-[#121424]/90 border border-orange-500/20 rounded-lg p-2.5 mb-3 text-left font-mono text-[11px]">
                 <div className="flex items-center justify-between text-zinc-400 mb-1.5">
-                  <span className="font-bold text-zinc-300">TODAY&apos;S TOP DRIVERS</span>
+                  <span className="font-bold text-zinc-300">TODAY'S TOP DRIVERS</span>
                   {userRank && <span className="text-orange-400 font-bold">YOU #{userRank}</span>}
                 </div>
                 {leaderboard.slice(0, 5).map((entry, idx) => (
