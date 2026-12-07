@@ -37,20 +37,68 @@ function getYesterdayDateKey(): string {
 }
 
 async function loadDailySectors(postId: string, dateKey: string): Promise<SectorConfig[]> {
+  let sectors: SectorConfig[] | null = null;
   const raw = await redis.get(`post:${postId}:sectors:${dateKey}`);
   if (raw) {
     try {
       const parsed = JSON.parse(raw) as SectorConfig[];
       if (Array.isArray(parsed) && parsed.length === 5) {
-        return parsed;
+        sectors = parsed;
       }
     } catch {
       // Fall back to defaults if malformed
     }
   }
-  const seeded = DEFAULT_SECTORS.map((s) => ({ ...s }));
-  await redis.set(`post:${postId}:sectors:${dateKey}`, JSON.stringify(seeded));
-  return seeded;
+  if (!sectors) {
+    sectors = DEFAULT_SECTORS.map((s) => ({ ...s }));
+    await redis.set(`post:${postId}:sectors:${dateKey}`, JSON.stringify(sectors));
+  }
+  return applyCommunityMutations(postId, sectors);
+}
+
+type StoredMutation = {
+  hazard: HazardType;
+  label: string;
+  addedBy?: string;
+};
+
+async function applyCommunityMutations(
+  postId: string,
+  sectors: SectorConfig[]
+): Promise<SectorConfig[]> {
+  const raw = await redis.get(`post:${postId}:mutations`);
+  if (!raw) return sectors;
+
+  let mutations: StoredMutation[] = [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return sectors;
+    mutations = parsed.filter(
+      (item): item is StoredMutation =>
+        !!item &&
+        typeof item === 'object' &&
+        typeof (item as StoredMutation).hazard === 'string' &&
+        typeof (item as StoredMutation).label === 'string' &&
+        (item as StoredMutation).hazard in HAZARD_LABELS
+    );
+  } catch {
+    return sectors;
+  }
+
+  const next = sectors.map((sector) => ({ ...sector }));
+  // Newest first. Overlay onto sectors 2, 3, and 4.
+  mutations.slice(0, 3).forEach((mutation, i) => {
+    const idx = 2 + i;
+    const current = next[idx];
+    if (!current) return;
+    next[idx] = {
+      ...current,
+      hazard: mutation.hazard,
+      label: mutation.label,
+      addedBy: mutation.addedBy,
+    };
+  });
+  return next;
 }
 
 api.get('/state', async (c) => {
