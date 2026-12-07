@@ -118,8 +118,19 @@ function dedupeSectors(sectors: SectorConfig[]): SectorConfig[] {
   });
 }
 
+// 16-step synthwave bass & lead frequencies (A minor driving groove)
+const BASS_NOTES = [
+  110, 110, 110, 110, 87.31, 87.31, 87.31, 87.31, 98, 98, 98, 98, 130.81, 130.81, 123.47, 110,
+];
+const LEAD_NOTES = [
+  440, 0, 523.25, 0, 659.25, 0, 523.25, 440, 392, 0, 493.88, 0, 587.33, 523.25, 493.88, 0,
+];
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private musicTimer: number | null = null;
+  private musicStep = 0;
+  private musicPlaying = false;
   public muted = false;
 
   private ensureContext(): AudioContext | null {
@@ -140,6 +151,99 @@ class SoundEngine {
 
   public unlock() {
     this.ensureContext();
+  }
+
+  public setMuted(next: boolean) {
+    this.muted = next;
+    if (next) {
+      this.pauseMusicTimer();
+    } else if (this.musicPlaying) {
+      this.resumeMusicTimer();
+    }
+  }
+
+  public startMusic() {
+    this.musicPlaying = true;
+    this.musicStep = 0;
+    if (!this.muted) {
+      this.resumeMusicTimer();
+    }
+  }
+
+  public stopMusic() {
+    this.musicPlaying = false;
+    this.pauseMusicTimer();
+  }
+
+  private pauseMusicTimer() {
+    if (this.musicTimer !== null && typeof window !== 'undefined') {
+      window.clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  private resumeMusicTimer() {
+    if (this.musicTimer !== null || typeof window === 'undefined') return;
+    const stepMs = 115; // ~130 BPM 16th-note driving pulse
+    this.musicTimer = window.setInterval(() => {
+      this.playMusicStep();
+    }, stepMs);
+  }
+
+  private playMusicStep() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const idx = this.musicStep % 16;
+    this.musicStep += 1;
+
+    // Punchy sawtooth synthwave bassline
+    const bassFreq = BASS_NOTES[idx] ?? 110;
+    const bassOsc = ctx.createOscillator();
+    const bassFilter = ctx.createBiquadFilter();
+    const bassGain = ctx.createGain();
+    bassOsc.type = 'sawtooth';
+    bassOsc.frequency.setValueAtTime(bassFreq, now);
+    bassFilter.type = 'lowpass';
+    bassFilter.frequency.setValueAtTime(520, now);
+    bassGain.gain.setValueAtTime(0.055, now);
+    bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    bassOsc.connect(bassFilter);
+    bassFilter.connect(bassGain);
+    bassGain.connect(ctx.destination);
+    bassOsc.start(now);
+    bassOsc.stop(now + 0.11);
+
+    // 4-on-the-floor kick pulse on beats 0, 4, 8, 12
+    if (idx % 4 === 0) {
+      const kickOsc = ctx.createOscillator();
+      const kickGain = ctx.createGain();
+      kickOsc.type = 'sine';
+      kickOsc.frequency.setValueAtTime(125, now);
+      kickOsc.frequency.exponentialRampToValueAtTime(42, now + 0.08);
+      kickGain.gain.setValueAtTime(0.09, now);
+      kickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      kickOsc.connect(kickGain);
+      kickGain.connect(ctx.destination);
+      kickOsc.start(now);
+      kickOsc.stop(now + 0.095);
+    }
+
+    // Subtle arcade arpeggio lead
+    const leadFreq = LEAD_NOTES[idx] ?? 0;
+    if (leadFreq > 0) {
+      const leadOsc = ctx.createOscillator();
+      const leadGain = ctx.createGain();
+      leadOsc.type = 'square';
+      leadOsc.frequency.setValueAtTime(leadFreq, now);
+      leadGain.gain.setValueAtTime(0.022, now);
+      leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      leadOsc.connect(leadGain);
+      leadGain.connect(ctx.destination);
+      leadOsc.start(now);
+      leadOsc.stop(now + 0.095);
+    }
   }
 
   public playNearMiss(combo = 1) {
@@ -444,6 +548,14 @@ export const Game = () => {
 
   const keysRef = useRef({ left: false, right: false });
 
+  // Clean up music timer on unmount
+  useEffect(() => {
+    const engine = soundRef.current;
+    return () => {
+      engine.stopMusic();
+    };
+  }, []);
+
   const refreshLeaderboard = useCallback(async () => {
     try {
       const res = await fetch('/api/leaderboard');
@@ -529,6 +641,7 @@ export const Game = () => {
 
   const finishRun = useCallback(
     async (result: RunSummary) => {
+      soundRef.current.stopMusic();
       keysRef.current = { left: false, right: false };
       setSummary(result);
       setPhase('ended');
@@ -1101,6 +1214,7 @@ export const Game = () => {
 
   const startRun = (nextMode: 'daily' | 'endless') => {
     soundRef.current.unlock();
+    soundRef.current.startMusic();
     void telemetry.startJourney().catch(() => {});
     keysRef.current = { left: false, right: false };
     setHud({
@@ -1119,7 +1233,7 @@ export const Game = () => {
 
   const toggleMute = () => {
     const next = !muted;
-    soundRef.current.muted = next;
+    soundRef.current.setMuted(next);
     setMuted(next);
   };
 
@@ -1182,7 +1296,7 @@ export const Game = () => {
             type="button"
             onClick={toggleMute}
             className="text-zinc-300 hover:text-white cursor-pointer"
-            title={muted ? 'Unmute SFX' : 'Mute SFX'}
+            title={muted ? 'Unmute Audio' : 'Mute Audio'}
           >
             {muted ? '🔇' : '🔊'}
           </button>
