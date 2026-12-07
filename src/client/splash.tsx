@@ -41,11 +41,14 @@ const HAZARD_META: Record<HazardType, { icon: string; label: string; badge: stri
 
 const HAZARD_POOL: HazardType[] = ['cones', 'trucks', 'fog', 'fast', 'ice'];
 
-/** Matches game.tsx so the splash preview never shows duplicate hazards. */
+/** Deduplicates base sectors while preserving community-mutated (addedBy) sectors. */
 function dedupeSectors(sectors: SectorConfig[]): SectorConfig[] {
   const seen = new Set<HazardType>();
+  for (const s of sectors) {
+    if (s.addedBy) seen.add(s.hazard);
+  }
   return sectors.map((sector, idx) => {
-    if (!seen.has(sector.hazard)) {
+    if (sector.addedBy || !seen.has(sector.hazard)) {
       seen.add(sector.hazard);
       return { ...sector, index: idx };
     }
@@ -107,15 +110,16 @@ export const Splash = () => {
       {/* Hero */}
       <div className="flex flex-col items-center text-center my-4">
         <div className="text-[11px] font-mono uppercase tracking-[0.25em] text-orange-400 mb-1">
-          5-Sector Community Highway
+          4-Lane Community Highway
         </div>
         <h1 className="text-4xl sm:text-5xl font-black italic tracking-tight text-white drop-shadow-[0_0_14px_rgba(249,115,22,0.85)]">
           DAILY <span className="text-orange-400">DR1FT</span>
         </h1>
-        <p className="text-xs sm:text-sm text-zinc-400 mt-2 max-w-xs">
-          One shared 40-second road. Dodge through the open lane. Near-misses chain combos. Comment{' '}
-          <span className="font-mono text-zinc-200">!trucks !fog !ice !cones !fast</span> to rewrite
-          the last three sectors for everyone.
+        <p className="text-xs sm:text-sm text-zinc-400 mt-2 max-w-sm">
+          Survive 40 seconds across 5 daily sectors. Thread tight gaps to chain{' '}
+          <span className="text-yellow-300 font-semibold">x5 drift combos</span>—or comment{' '}
+          <span className="font-mono text-zinc-200">!trucks !fog !ice !cones !fast</span> to
+          sabotage today's road for everyone.
         </p>
 
         <div className="mt-3 text-[11px] font-mono uppercase tracking-wider text-orange-300">

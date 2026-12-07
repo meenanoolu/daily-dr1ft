@@ -40,6 +40,7 @@ interface Obstacle {
   y: number;
   w: number;
   h: number;
+  lane: number;
   speed: number;
   kind: ObstacleKind;
   color: string;
@@ -101,11 +102,14 @@ const TRAFFIC_PALETTES: Array<{ light: string; dark: string }> = [
   { light: '#facc15', dark: '#ca8a04' }, // Amber gold
 ];
 
-/** Ensures no two sectors in a 5-sector daily run repeat the same hazard. */
+/** Deduplicates base sectors while preserving community-mutated (addedBy) sectors. */
 function dedupeSectors(sectors: SectorConfig[]): SectorConfig[] {
   const seen = new Set<HazardType>();
+  for (const s of sectors) {
+    if (s.addedBy) seen.add(s.hazard);
+  }
   return sectors.map((sector, idx) => {
-    if (!seen.has(sector.hazard)) {
+    if (sector.addedBy || !seen.has(sector.hazard)) {
       seen.add(sector.hazard);
       return { ...sector, index: idx };
     }
@@ -452,23 +456,19 @@ function drawPoliceInterceptor(ctx: CanvasRenderingContext2D, o: Obstacle, elaps
   drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 9);
   ctx.fill();
 
-  // Sleek dark navy/black body
   ctx.fillStyle = '#0f172a';
   drawRoundedRect(ctx, x, y, o.w, o.h, 9);
   ctx.fill();
 
-  // White doors / center band
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(x + 1, y + 18, o.w - 2, 22);
 
-  // Windshields
   ctx.fillStyle = '#1e293b';
   drawRoundedRect(ctx, x + 5, y + 10, o.w - 10, 10, 3);
   ctx.fill();
   drawRoundedRect(ctx, x + 6, y + o.h - 15, o.w - 12, 7, 2);
   ctx.fill();
 
-  // Flashing red & blue lightbar
   ctx.save();
   ctx.shadowBlur = 14;
   ctx.shadowColor = flash ? '#ef4444' : '#3b82f6';
@@ -480,7 +480,6 @@ function drawPoliceInterceptor(ctx: CanvasRenderingContext2D, o: Obstacle, elaps
   ctx.fillRect(o.x, y + 25, (o.w - 12) / 2, 5);
   ctx.restore();
 
-  // Headlights & taillights
   ctx.fillStyle = '#fef08a';
   ctx.fillRect(x + 4, y + 1, 6, 3);
   ctx.fillRect(x + o.w - 10, y + 1, 6, 3);
@@ -497,7 +496,6 @@ function drawDeliveryVan(ctx: CanvasRenderingContext2D, o: Obstacle) {
   drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 6);
   ctx.fill();
 
-  // Boxy pearl-white / silver body
   const grad = ctx.createLinearGradient(x, y, x + o.w, y);
   grad.addColorStop(0, '#cbd5e1');
   grad.addColorStop(0.5, '#f1f5f9');
@@ -506,21 +504,17 @@ function drawDeliveryVan(ctx: CanvasRenderingContext2D, o: Obstacle) {
   drawRoundedRect(ctx, x, y, o.w, o.h, 6);
   ctx.fill();
 
-  // Accent stripe along hood
   ctx.fillStyle = o.color;
   ctx.fillRect(x + 2, y + 16, o.w - 4, 4);
 
-  // Front windshield
   ctx.fillStyle = '#0f172a';
   drawRoundedRect(ctx, x + 5, y + 6, o.w - 10, 9, 2);
   ctx.fill();
 
-  // Roof vent square
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.3)';
   ctx.lineWidth = 1.2;
   ctx.strokeRect(o.x - 7, o.y + 4, 14, 14);
 
-  // Headlights & taillights
   ctx.fillStyle = '#fef08a';
   ctx.fillRect(x + 4, y + 1, 6, 3);
   ctx.fillRect(x + o.w - 10, y + 1, 6, 3);
@@ -529,40 +523,75 @@ function drawDeliveryVan(ctx: CanvasRenderingContext2D, o: Obstacle) {
   ctx.fillRect(x + o.w - 11, y + o.h - 4, 7, 3);
 }
 
+/** Redesigned Neon Cyber-Superbike with wide handlebars, aerodynamic cowling & exhaust glow. */
 function drawStreetBike(ctx: CanvasRenderingContext2D, o: Obstacle) {
   const x = o.x - o.w / 2;
   const y = o.y - o.h / 2;
 
-  // Shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-  drawRoundedRect(ctx, x + 2, y + 3, o.w, o.h, 6);
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  drawRoundedRect(ctx, x + 4, y + 4, o.w - 4, o.h, 7);
   ctx.fill();
 
-  // Front & rear tires
+  // Wide front & rear racing slicks
   ctx.fillStyle = '#090a12';
-  drawRoundedRect(ctx, o.x - 3.5, y, 7, 11, 3);
+  drawRoundedRect(ctx, o.x - 4.5, y, 9, 12, 4);
   ctx.fill();
-  drawRoundedRect(ctx, o.x - 4, y + o.h - 11, 8, 11, 3);
+  drawRoundedRect(ctx, o.x - 5.5, y + o.h - 12, 11, 12, 4);
   ctx.fill();
 
-  // Sleek neon fairing
+  // Wide handlebars with glowing bar-end grips
+  ctx.fillStyle = '#334155';
+  drawRoundedRect(ctx, x, y + 12, o.w, 3.5, 1.5);
+  ctx.fill();
   ctx.fillStyle = o.color;
-  drawRoundedRect(ctx, o.x - 6, y + 7, 12, o.h - 15, 5);
-  ctx.fill();
+  ctx.fillRect(x, y + 12, 3.5, 3.5);
+  ctx.fillRect(x + o.w - 3.5, y + 12, 3.5, 3.5);
 
-  // Rider helmet
-  ctx.fillStyle = '#f8fafc';
+  // Aerodynamic sports fairing body
+  const bodyGrad = ctx.createLinearGradient(o.x - 8, y + 6, o.x + 8, y + o.h - 6);
+  bodyGrad.addColorStop(0, o.color);
+  bodyGrad.addColorStop(1, o.colorDark);
+  ctx.fillStyle = bodyGrad;
   ctx.beginPath();
-  ctx.arc(o.x, o.y + 2, 5.5, 0, Math.PI * 2);
+  ctx.moveTo(o.x, y + 5);
+  ctx.lineTo(o.x + 8.5, y + 15);
+  ctx.lineTo(o.x + 7, y + o.h - 11);
+  ctx.lineTo(o.x + 4, y + o.h - 5);
+  ctx.lineTo(o.x - 4, y + o.h - 5);
+  ctx.lineTo(o.x - 7, y + o.h - 11);
+  ctx.lineTo(o.x - 8.5, y + 15);
+  ctx.closePath();
   ctx.fill();
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(o.x - 4, o.y - 2, 8, 3);
 
-  // Bright single headlight + red tail dot
+  // Tinted front windscreen
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.moveTo(o.x, y + 7);
+  ctx.lineTo(o.x + 5, y + 14);
+  ctx.lineTo(o.x - 5, y + 14);
+  ctx.closePath();
+  ctx.fill();
+
+  // Dark racing seat + dual chrome exhaust tips
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, o.x - 4, y + 23, 8, 12, 3);
+  ctx.fill();
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillRect(o.x - 6.5, y + o.h - 11, 2.5, 7);
+  ctx.fillRect(o.x + 4, y + o.h - 11, 2.5, 7);
+
+  // Bright headlight + glowing red LED tail strip
   ctx.fillStyle = '#fef9c3';
-  ctx.fillRect(o.x - 2.5, y + 1, 5, 3);
-  ctx.fillStyle = '#ef4444';
-  ctx.fillRect(o.x - 2.5, y + o.h - 3, 5, 2.5);
+  ctx.fillRect(o.x - 3, y + 2, 6, 3);
+
+  ctx.save();
+  ctx.shadowColor = '#ef4444';
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = '#fca5a5';
+  ctx.fillRect(o.x - 4, y + o.h - 5, 8, 2.5);
+  ctx.restore();
 }
 
 function drawRoadBarrier(ctx: CanvasRenderingContext2D, o: Obstacle, elapsed: number) {
@@ -574,12 +603,10 @@ function drawRoadBarrier(ctx: CanvasRenderingContext2D, o: Obstacle, elapsed: nu
   drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 4);
   ctx.fill();
 
-  // Yellow construction board
   ctx.fillStyle = '#facc15';
   drawRoundedRect(ctx, x, y, o.w, o.h, 4);
   ctx.fill();
 
-  // Black hazard stripes
   ctx.fillStyle = '#0f172a';
   for (let sx = x + 4; sx < x + o.w - 6; sx += 11) {
     ctx.beginPath();
@@ -591,7 +618,6 @@ function drawRoadBarrier(ctx: CanvasRenderingContext2D, o: Obstacle, elapsed: nu
     ctx.fill();
   }
 
-  // Blinking amber beacon lights on left & right ends
   ctx.save();
   ctx.shadowColor = '#f97316';
   ctx.shadowBlur = blink ? 10 : 2;
@@ -706,6 +732,7 @@ export const Game = () => {
     sectorLabel: 'Open Highway',
     addedBy: undefined as string | undefined,
     nearMisses: 0,
+    combo: 0,
     progressPct: 0,
   });
   const [shareStatus, setShareStatus] = useState<'idle' | 'sharing' | 'shared' | 'error'>('idle');
@@ -783,6 +810,7 @@ export const Game = () => {
       sectorLabel: sectorsRef.current[0]?.label ?? 'Open Highway',
       addedBy: sectorsRef.current[0]?.addedBy,
       nearMisses: 0,
+      combo: 0,
       progressPct: nextMode === 'endless' ? 100 : 0,
     });
     setMode(nextMode);
@@ -791,7 +819,7 @@ export const Game = () => {
     setRunKey((k) => k + 1);
   }, []);
 
-  // Keyboard steering + Space/Enter instant launch & retry
+  // Keyboard steering + Space/Enter instant retry on end screen
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -803,8 +831,8 @@ export const Game = () => {
       ) {
         e.preventDefault();
       }
-      if ((e.key === ' ' || e.key === 'Enter') && (phase === 'ready' || phase === 'ended')) {
-        startRun(phase === 'ended' ? mode : 'daily');
+      if ((e.key === ' ' || e.key === 'Enter') && phase === 'ended') {
+        startRun(mode);
         return;
       }
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keysRef.current.left = true;
@@ -995,7 +1023,6 @@ export const Game = () => {
       const roll = Math.random();
       const baseSpeed = syncedSpeed ?? (260 + Math.random() * 45) * speedMult;
 
-      // Roadwork Chicane: mix of cones (48%) and striped construction barricades (34%)
       if (hazard === 'cones') {
         if (roll < 0.48) {
           obstacles.push({
@@ -1003,6 +1030,7 @@ export const Game = () => {
             y: -30 - yOffset,
             w: 26,
             h: 26,
+            lane,
             speed: baseSpeed,
             kind: 'cone',
             color: '#f97316',
@@ -1017,6 +1045,7 @@ export const Game = () => {
             y: -26 - yOffset,
             w: 50,
             h: 18,
+            lane,
             speed: baseSpeed,
             kind: 'barrier',
             color: '#facc15',
@@ -1027,7 +1056,6 @@ export const Game = () => {
         }
       }
 
-      // Big Rig Convoy: semi-trucks (62%) + delivery vans (22%)
       if (hazard === 'trucks') {
         if (roll < 0.62) {
           obstacles.push({
@@ -1035,6 +1063,7 @@ export const Game = () => {
             y: -95 - yOffset,
             w: 44,
             h: 102,
+            lane,
             speed: syncedSpeed ?? 235 * speedMult,
             kind: 'truck',
             color: '#d97706',
@@ -1050,6 +1079,7 @@ export const Game = () => {
             y: -70 - yOffset,
             w: 40,
             h: 72,
+            lane,
             speed: baseSpeed,
             kind: 'van',
             color: pal.light,
@@ -1060,7 +1090,6 @@ export const Game = () => {
         }
       }
 
-      // Speed Trap: flashing police interceptors (38%) + sleek street bikes (26%)
       if (hazard === 'fast') {
         if (roll < 0.38) {
           obstacles.push({
@@ -1068,6 +1097,7 @@ export const Game = () => {
             y: -60 - yOffset,
             w: 38,
             h: 62,
+            lane,
             speed: baseSpeed,
             kind: 'police',
             color: '#0f172a',
@@ -1080,9 +1110,10 @@ export const Game = () => {
           const pal = TRAFFIC_PALETTES[Math.floor(Math.random() * TRAFFIC_PALETTES.length)]!;
           obstacles.push({
             x,
-            y: -46 - yOffset,
-            w: 20,
-            h: 42,
+            y: -48 - yOffset,
+            w: 24,
+            h: 48,
+            lane,
             speed: baseSpeed,
             kind: 'bike',
             color: pal.light,
@@ -1093,14 +1124,14 @@ export const Game = () => {
         }
       }
 
-      // General highway variety: street bikes (16%), delivery vans (20%), police (10%), sedans (54%)
       const pal = TRAFFIC_PALETTES[Math.floor(Math.random() * TRAFFIC_PALETTES.length)]!;
       if (roll < 0.16) {
         obstacles.push({
           x,
-          y: -46 - yOffset,
-          w: 20,
-          h: 42,
+          y: -48 - yOffset,
+          w: 24,
+          h: 48,
+          lane,
           speed: baseSpeed,
           kind: 'bike',
           color: pal.light,
@@ -1115,6 +1146,7 @@ export const Game = () => {
           y: -70 - yOffset,
           w: 40,
           h: 72,
+          lane,
           speed: baseSpeed,
           kind: 'van',
           color: pal.light,
@@ -1129,6 +1161,7 @@ export const Game = () => {
           y: -60 - yOffset,
           w: 38,
           h: 62,
+          lane,
           speed: baseSpeed,
           kind: 'police',
           color: '#0f172a',
@@ -1143,6 +1176,7 @@ export const Game = () => {
         y: -60 - yOffset,
         w: 36,
         h: 58,
+        lane,
         speed: baseSpeed,
         kind: 'car',
         color: pal.light,
@@ -1159,19 +1193,33 @@ export const Game = () => {
         Math.min(LANE_COUNT - 1, Math.floor((playerX - ROAD_LEFT) / LANE_W))
       );
 
-      const lanes = [0, 1, 2, 3];
-      const chosen = new Set<number>();
-
-      if (waveCount % 2 === 0) {
-        chosen.add(playerLane);
-      } else {
-        chosen.add(lanes[Math.floor(Math.random() * lanes.length)]!);
+      // Anti-wall solver: check which lanes already have traffic near the top of the screen
+      // and reserve at least 1 guaranteed open lane so overlapping waves never seal all 4 lanes.
+      const blockedNearTop = new Set<number>();
+      for (const o of obstacles) {
+        if (o.y < 145) blockedNearTop.add(o.lane);
       }
 
-      // Cap truck waves to max 2 obstacles and sync wave speed to prevent 4-lane speed-mismatch walls
+      const allLanes = [0, 1, 2, 3];
+      const openCandidates = allLanes.filter((l) => !blockedNearTop.has(l));
+      const reservedEscapeLane =
+        openCandidates.length > 0
+          ? openCandidates[Math.floor(Math.random() * openCandidates.length)]!
+          : (playerLane + 1) % LANE_COUNT;
+
+      const availableLanes = allLanes.filter((l) => l !== reservedEscapeLane);
+      const chosen = new Set<number>();
+
+      if (waveCount % 2 === 0 && availableLanes.includes(playerLane)) {
+        chosen.add(playerLane);
+      } else {
+        chosen.add(availableLanes[Math.floor(Math.random() * availableLanes.length)]!);
+      }
+
       const maxForHazard = hazard === 'trucks' ? 2 : 3;
       const wantCount = Math.min(
         maxForHazard,
+        availableLanes.length,
         sectorIdx >= 2 && Math.random() < 0.42
           ? 3
           : Math.random() < 0.55 + sectorIdx * 0.08
@@ -1180,7 +1228,7 @@ export const Game = () => {
       );
 
       while (chosen.size < wantCount) {
-        chosen.add(lanes[Math.floor(Math.random() * lanes.length)]!);
+        chosen.add(availableLanes[Math.floor(Math.random() * availableLanes.length)]!);
       }
 
       const waveSpeed =
@@ -1353,7 +1401,8 @@ export const Game = () => {
           return;
         }
 
-        if (!o.nearMissed && o.y > playerY && dx < hitX + 10 && dy < hitY + 12) {
+        // Tuned +14px near-miss zone: rewards tight 4-lane weaves reliably without passive lane-camping
+        if (!o.nearMissed && o.y > playerY && dx < hitX + 14 && dy < hitY + 14) {
           o.nearMissed = true;
           nearMisses += 1;
           nearMissCombo = Math.min(5, nearMissCombo + 1);
@@ -1398,6 +1447,7 @@ export const Game = () => {
           sectorLabel: sector.label,
           addedBy: sector.addedBy,
           nearMisses,
+          combo: nearMissCombo,
           progressPct: mode === 'daily' ? Math.min(100, (elapsed / totalDailyTime) * 100) : 100,
         });
       }
@@ -1588,11 +1638,16 @@ export const Game = () => {
     <div className="flex flex-col items-center justify-center min-h-screen bg-[#07080f] text-zinc-100 p-2 select-none">
       {/* Sleek Arcade Top HUD */}
       <div className="w-full max-w-[360px] flex items-center justify-between text-xs font-mono mb-1.5 px-2 py-1.5 rounded-lg bg-[#111322]/90 border border-orange-500/20 shadow-[0_0_15px_rgba(249,115,22,0.08)]">
-        <div className="flex items-baseline gap-1">
+        <div className="flex items-center gap-1.5">
           <span className="text-[10px] text-zinc-400">PTS</span>
           <span className="text-white font-black text-sm tracking-tight">{hud.score}</span>
+          {hud.combo > 1 && (
+            <span className="px-1.5 py-0.5 rounded bg-yellow-500/20 border border-yellow-400/50 text-yellow-300 font-black text-[10px]">
+              🔥x{hud.combo}
+            </span>
+          )}
         </div>
-        <div className="text-center truncate px-2">
+        <div className="text-center truncate px-1.5">
           <span className="text-orange-400 font-bold tracking-wide">{hud.sectorLabel}</span>
           {hud.addedBy && <span className="text-zinc-400 ml-1 text-[10px]">u/{hud.addedBy}</span>}
         </div>
@@ -1664,7 +1719,7 @@ export const Game = () => {
             </div>
             <div className="px-5 py-2.5 rounded-xl bg-[#090a12]/90 border border-orange-500/75 shadow-[0_0_24px_rgba(249,115,22,0.35)] text-center">
               <div className="text-sm font-black tracking-wider text-white">
-                CLICK OR PRESS SPACE TO LAUNCH
+                CLICK ANYWHERE TO LAUNCH
               </div>
               <div className="text-[11px] font-mono text-orange-200/80 mt-0.5">
                 ← / → or A / D • Hold Left / Right on mobile
@@ -1773,7 +1828,7 @@ export const Game = () => {
       </div>
 
       <div className="text-[11px] font-mono text-zinc-500 mt-2">
-        ← / → or A / D • Space to Retry • Hold Left / Right on mobile
+        ← / → or A / D • Hold Left / Right side on mobile
       </div>
     </div>
   );
