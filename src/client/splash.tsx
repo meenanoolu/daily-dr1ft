@@ -3,17 +3,62 @@ import './index.css';
 import { requestExpandedMode } from '@devvit/web/client';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { DailyStateResponse, HazardType } from '../shared/types/game';
+import type { DailyStateResponse, HazardType, SectorConfig } from '../shared/types/game';
 import { getDailyRule } from '../shared/dailyRule';
 
-const HAZARD_META: Record<HazardType, { icon: string; badge: string }> = {
-  normal: { icon: '🛣️', badge: 'bg-zinc-800 text-zinc-200 border-zinc-700' },
-  trucks: { icon: '🚛', badge: 'bg-amber-950/80 text-amber-300 border-amber-700/60' },
-  fog: { icon: '🌫️', badge: 'bg-slate-800 text-slate-200 border-slate-600' },
-  fast: { icon: '⚡', badge: 'bg-rose-950/80 text-rose-300 border-rose-700/60' },
-  cones: { icon: '🚧', badge: 'bg-orange-950/80 text-orange-300 border-orange-700/60' },
-  ice: { icon: '🧊', badge: 'bg-cyan-950/80 text-cyan-300 border-cyan-700/60' },
+const HAZARD_META: Record<HazardType, { icon: string; label: string; badge: string }> = {
+  normal: {
+    icon: '🛣️',
+    label: 'Open Highway',
+    badge: 'bg-zinc-800/90 text-zinc-200 border-zinc-700',
+  },
+  trucks: {
+    icon: '🚛',
+    label: 'Big Rig Convoy',
+    badge: 'bg-amber-950/80 text-amber-300 border-amber-700/60',
+  },
+  fog: {
+    icon: '🌫️',
+    label: 'Midnight Fog',
+    badge: 'bg-slate-800/90 text-slate-200 border-slate-600',
+  },
+  fast: {
+    icon: '⚡',
+    label: 'Speed Trap',
+    badge: 'bg-rose-950/80 text-rose-300 border-rose-700/60',
+  },
+  cones: {
+    icon: '🚧',
+    label: 'Roadwork Chicane',
+    badge: 'bg-orange-950/80 text-orange-300 border-orange-700/60',
+  },
+  ice: {
+    icon: '🧊',
+    label: 'Black Ice Drift',
+    badge: 'bg-cyan-950/80 text-cyan-300 border-cyan-700/60',
+  },
 };
+
+const HAZARD_POOL: HazardType[] = ['cones', 'trucks', 'fog', 'fast', 'ice'];
+
+/** Matches game.tsx so the splash preview never shows duplicate hazards. */
+function dedupeSectors(sectors: SectorConfig[]): SectorConfig[] {
+  const seen = new Set<HazardType>();
+  return sectors.map((sector, idx) => {
+    if (!seen.has(sector.hazard)) {
+      seen.add(sector.hazard);
+      return { ...sector, index: idx };
+    }
+    const replacement = HAZARD_POOL.find((h) => !seen.has(h)) ?? sector.hazard;
+    seen.add(replacement);
+    return {
+      ...sector,
+      index: idx,
+      hazard: replacement,
+      label: HAZARD_META[replacement].label,
+    };
+  });
+}
 
 export const Splash = () => {
   const [state, setState] = useState<DailyStateResponse | null>(null);
@@ -23,7 +68,12 @@ export const Splash = () => {
     fetch('/api/state')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: DailyStateResponse | null) => {
-        if (active && data) setState(data);
+        if (active && data) {
+          setState({
+            ...data,
+            sectors: data.sectors?.length ? dedupeSectors(data.sectors) : [],
+          });
+        }
       })
       .catch(() => {
         // Keep splash playable even if state fetch is delayed
@@ -36,10 +86,10 @@ export const Splash = () => {
   const rule = getDailyRule(state?.dateKey ?? new Date().toISOString().slice(0, 10));
 
   return (
-    <div className="flex flex-col justify-between min-h-screen bg-[#0d0f12] text-zinc-100 p-4 sm:p-6 select-none">
+    <div className="flex flex-col justify-between min-h-screen bg-[#07080f] text-zinc-100 p-4 sm:p-6 select-none">
       {/* Top Bar */}
       <div className="flex items-center justify-between text-xs font-mono tracking-wider text-zinc-400">
-        <span className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-200">
+        <span className="px-2 py-1 rounded bg-[#111322] border border-zinc-800 text-zinc-200">
           {state?.dateKey ?? 'TODAY'}
         </span>
         <div className="flex items-center gap-2">
@@ -48,7 +98,7 @@ export const Splash = () => {
               🔥 {state.userStreak}d streak
             </span>
           )}
-          <span className="px-2 py-1 rounded bg-zinc-900 border border-zinc-800">
+          <span className="px-2 py-1 rounded bg-[#111322] border border-zinc-800">
             {state?.communityRuns ?? 0} runs
           </span>
         </div>
@@ -59,26 +109,22 @@ export const Splash = () => {
         <div className="text-[11px] font-mono uppercase tracking-[0.25em] text-orange-400 mb-1">
           5-Sector Community Highway
         </div>
-        <h1 className="text-4xl sm:text-5xl font-black tracking-tight text-white">
-          DAILY <span className="text-orange-500">DR1FT</span>
+        <h1 className="text-4xl sm:text-5xl font-black italic tracking-tight text-white drop-shadow-[0_0_14px_rgba(249,115,22,0.85)]">
+          DAILY <span className="text-orange-400">DR1FT</span>
         </h1>
-        <p className="text-xs sm:text-sm text-zinc-400 mt-1.5 max-w-xs">
-          One shared 40-second road. Dodge through the open lane. A near-miss scores. Comment{' '}
+        <p className="text-xs sm:text-sm text-zinc-400 mt-2 max-w-xs">
+          One shared 40-second road. Dodge through the open lane. Near-misses chain combos. Comment{' '}
           <span className="font-mono text-zinc-200">!trucks !fog !ice !cones !fast</span> to rewrite
           the last three sectors for everyone.
         </p>
+
         <div className="mt-3 text-[11px] font-mono uppercase tracking-wider text-orange-300">
           {rule.name} · {rule.detail}
         </div>
-        {state?.sectors?.[1] && (
-          <div className="mt-3 text-[11px] font-mono uppercase tracking-wider text-orange-300">
-            Today's road · {HAZARD_META[state.sectors[1].hazard].icon} {state.sectors[1].label}
-          </div>
-        )}
         {state?.topDriver && (
           <div className="mt-1 text-xs font-mono text-zinc-300">
-            Top driver: <span className="text-white">u/{state.topDriver.username}</span>{' '}
-            {state.topDriver.score}
+            🥇 Top driver: <span className="text-white font-bold">u/{state.topDriver.username}</span>{' '}
+            ({state.topDriver.score})
           </div>
         )}
 
@@ -106,14 +152,15 @@ export const Splash = () => {
       {/* Primary CTA */}
       <div className="flex flex-col items-center gap-2">
         <button
-          className="w-full max-w-xs py-3 px-6 rounded-xl bg-orange-600 hover:bg-orange-500 active:scale-[0.98] text-white font-bold text-base tracking-wide shadow-lg shadow-orange-950/50 cursor-pointer transition-all"
+          className="w-full max-w-xs py-3 px-6 rounded-xl bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 active:scale-[0.98] text-white font-black text-base tracking-wide shadow-[0_0_20px_rgba(249,115,22,0.35)] cursor-pointer transition-all"
           onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
         >
           {state?.hasCompletedToday ? 'BEAT YOUR DAILY SCORE →' : 'DRIVE TODAY’S RUN →'}
         </button>
         {state?.bestDailyScore !== null && state?.bestDailyScore !== undefined && (
           <div className="text-xs font-mono text-zinc-400">
-            Today's Best: <span className="text-zinc-100 font-bold">{state.bestDailyScore}</span>
+            Today's Best:{' '}
+            <span className="text-zinc-100 font-bold">{state.bestDailyScore}</span>
           </div>
         )}
       </div>
