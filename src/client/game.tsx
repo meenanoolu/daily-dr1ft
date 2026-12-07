@@ -4,7 +4,6 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { telemetry } from '@devvit/analytics/client/reddit';
 import type { DailyStateResponse, HazardType, SectorConfig } from '../shared/types/game';
-import { getDailyRule } from '../shared/dailyRule';
 
 const CANVAS_W = 360;
 const CANVAS_H = 560;
@@ -22,6 +21,17 @@ const HAZARD_ICON: Record<HazardType, string> = {
   cones: '🚧',
   ice: '🧊',
 };
+
+const HAZARD_LABEL: Record<HazardType, string> = {
+  normal: 'Open Highway',
+  trucks: 'Big Rig Convoy',
+  fog: 'Midnight Fog',
+  fast: 'Speed Trap',
+  cones: 'Roadwork Chicane',
+  ice: 'Black Ice Drift',
+};
+
+const HAZARD_POOL: HazardType[] = ['cones', 'trucks', 'fog', 'fast', 'ice'];
 
 interface Obstacle {
   x: number;
@@ -76,9 +86,9 @@ interface RunSummary {
 const FALLBACK_SECTORS: SectorConfig[] = [
   { index: 0, hazard: 'normal', label: 'Open Highway' },
   { index: 1, hazard: 'cones', label: 'Roadwork Chicane' },
-  { index: 2, hazard: 'fast', label: 'Speed Trap' },
+  { index: 2, hazard: 'trucks', label: 'Big Rig Convoy' },
   { index: 3, hazard: 'fog', label: 'Midnight Fog' },
-  { index: 4, hazard: 'fast', label: 'Final Stretch' },
+  { index: 4, hazard: 'fast', label: 'Speed Trap' },
 ];
 
 const TRAFFIC_PALETTES: Array<{ light: string; dark: string }> = [
@@ -88,6 +98,25 @@ const TRAFFIC_PALETTES: Array<{ light: string; dark: string }> = [
   { light: '#fb7185', dark: '#be123c' }, // Coral red
   { light: '#facc15', dark: '#ca8a04' }, // Amber gold
 ];
+
+/** Ensures no two sectors in a 5-sector daily run repeat the same hazard. */
+function dedupeSectors(sectors: SectorConfig[]): SectorConfig[] {
+  const seen = new Set<HazardType>();
+  return sectors.map((sector, idx) => {
+    if (!seen.has(sector.hazard)) {
+      seen.add(sector.hazard);
+      return { ...sector, index: idx };
+    }
+    const replacement = HAZARD_POOL.find((h) => !seen.has(h)) ?? sector.hazard;
+    seen.add(replacement);
+    return {
+      ...sector,
+      index: idx,
+      hazard: replacement,
+      label: HAZARD_LABEL[replacement],
+    };
+  });
+}
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -113,15 +142,16 @@ class SoundEngine {
     this.ensureContext();
   }
 
-  public playNearMiss() {
+  public playNearMiss(combo = 1) {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+    const mult = Math.min(1.6, 1 + (combo - 1) * 0.14);
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(580, now);
-    osc.frequency.exponentialRampToValueAtTime(980, now + 0.11);
+    osc.frequency.setValueAtTime(520 * mult, now);
+    osc.frequency.exponentialRampToValueAtTime(880 * mult, now + 0.11);
     gain.gain.setValueAtTime(0.11, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     osc.connect(gain);
@@ -163,63 +193,6 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.3);
   }
-
-  private musicTimer: number | null = null;
-  private nextNoteAt = 0;
-  private stepIndex = 0;
-  private musicOn = false;
-
-  public startMusic() {
-    if (this.musicOn || this.muted) return;
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    this.musicOn = true;
-    this.stepIndex = 0;
-    this.nextNoteAt = ctx.currentTime + 0.06;
-    this.scheduleMusic();
-  }
-
-  public stopMusic() {
-    this.musicOn = false;
-    if (this.musicTimer !== null) {
-      window.clearTimeout(this.musicTimer);
-      this.musicTimer = null;
-    }
-  }
-
-  private scheduleMusic = () => {
-    const ctx = this.ctx;
-    if (!ctx || !this.musicOn || this.muted) {
-      this.musicOn = false;
-      return;
-    }
-    while (this.nextNoteAt < ctx.currentTime + 0.25) {
-      this.playBeat(this.stepIndex % 8, this.nextNoteAt);
-      this.nextNoteAt += 0.15;
-      this.stepIndex += 1;
-    }
-    this.musicTimer = window.setTimeout(this.scheduleMusic, 60);
-  };
-
-  private playBeat(step: number, when: number) {
-    const ctx = this.ctx;
-    if (!ctx) return;
-    const tone = (freq: number, dur: number, type: OscillatorType, gainValue: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = type;
-      osc.frequency.setValueAtTime(freq, when);
-      gain.gain.setValueAtTime(gainValue, when);
-      gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(when);
-      osc.stop(when + dur);
-    };
-    if (step % 2 === 0) tone(step % 4 === 0 ? 82 : 110, 0.12, 'square', 0.045);
-    if (step === 0 || step === 4) tone(58, 0.16, 'sine', 0.08);
-    tone(1600, 0.03, 'square', step % 2 === 0 ? 0.02 : 0.012);
-  }
 }
 
 function drawRoundedRect(
@@ -246,7 +219,14 @@ function drawNeonRail(ctx: CanvasRenderingContext2D, x: number, color: string, c
   ctx.restore();
 }
 
-function drawPlayerCar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, tilt: number) {
+function drawPlayerCar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tilt: number
+) {
   ctx.save();
   ctx.translate(x, y);
   ctx.rotate(tilt);
@@ -297,7 +277,6 @@ function drawPlayerCar(ctx: CanvasRenderingContext2D, x: number, y: number, w: n
   ctx.fillStyle = '#0f172a';
   drawRoundedRect(ctx, -w / 2 + 6, -h / 2 + 14, w - 12, 13, 4);
   ctx.fill();
-  // Windshield gloss
   ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
   ctx.fillRect(-w / 2 + 8, -h / 2 + 16, w - 16, 3);
 
@@ -334,19 +313,16 @@ function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
   const x = o.x - o.w / 2;
   const y = o.y - o.h / 2;
 
-  // Soft headlight glow downward
   const glow = ctx.createRadialGradient(o.x, y + o.h + 4, 2, o.x, y + o.h + 8, 22);
   glow.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
   glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
   ctx.fillStyle = glow;
   ctx.fillRect(x - 6, y + o.h - 4, o.w + 12, 26);
 
-  // Shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
   drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 10);
   ctx.fill();
 
-  // Glossy gradient body
   const grad = ctx.createLinearGradient(x, y, x + o.w, y + o.h);
   grad.addColorStop(0, o.color);
   grad.addColorStop(1, o.colorDark);
@@ -354,70 +330,65 @@ function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
   drawRoundedRect(ctx, x, y, o.w, o.h, 10);
   ctx.fill();
 
-  // Body rim highlight
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
   ctx.lineWidth = 1;
   drawRoundedRect(ctx, x + 0.5, y + 0.5, o.w - 1, o.h - 1, 10);
   ctx.stroke();
 
-  // Front & rear tinted glass
   ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-  drawRoundedRect(ctx, x + 7, y + 8, o.w - 14, 8, 3);
+  drawRoundedRect(ctx, x + 6, y + o.h - 22, o.w - 12, 11, 3);
   ctx.fill();
-  drawRoundedRect(ctx, x + 6, y + o.h - 18, o.w - 12, 10, 3);
+  drawRoundedRect(ctx, x + 7, y + 9, o.w - 14, 8, 3);
   ctx.fill();
 
   ctx.fillStyle = '#f87171';
-  ctx.fillRect(x + 5, y + o.h - 4, 8, 3);
-  ctx.fillRect(x + o.w - 13, y + o.h - 4, 8, 3);
+  ctx.fillRect(x + 5, y + 1, 8, 3);
+  ctx.fillRect(x + o.w - 13, y + 1, 8, 3);
 }
 
 function drawSemiTruck(ctx: CanvasRenderingContext2D, o: Obstacle) {
   const x = o.x - o.w / 2;
   const y = o.y - o.h / 2;
-  const cabH = o.h * 0.34;
-  const trailerY = y + cabH + 2;
-  const trailerH = o.h - cabH - 2;
+  const trailerH = o.h * 0.66;
+  const cabY = y + trailerH + 2;
+  const cabH = o.h - trailerH - 2;
 
   ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
   drawRoundedRect(ctx, x + 3, y + 5, o.w, o.h, 6);
   ctx.fill();
 
-  const cabGrad = ctx.createLinearGradient(x, y, x + o.w, y + cabH);
-  cabGrad.addColorStop(0, '#f59e0b');
-  cabGrad.addColorStop(1, '#92400e');
-  ctx.fillStyle = cabGrad;
-  drawRoundedRect(ctx, x + 3, y, o.w - 6, cabH, 6);
-  ctx.fill();
-
-  ctx.fillStyle = '#0f172a';
-  drawRoundedRect(ctx, x + 7, y + 3, o.w - 14, 8, 2);
-  ctx.fill();
-
-  ctx.fillStyle = '#fef9c3';
-  ctx.fillRect(x + 6, y + 1, 7, 3);
-  ctx.fillRect(x + o.w - 13, y + 1, 7, 3);
-
-  const trailerGrad = ctx.createLinearGradient(x, trailerY, x + o.w, trailerY);
+  const trailerGrad = ctx.createLinearGradient(x, y, x + o.w, y);
   trailerGrad.addColorStop(0, '#94a3b8');
   trailerGrad.addColorStop(0.5, '#cbd5e1');
   trailerGrad.addColorStop(1, '#64748b');
   ctx.fillStyle = trailerGrad;
-  drawRoundedRect(ctx, x, trailerY, o.w, trailerH, 4);
+  drawRoundedRect(ctx, x, y, o.w, trailerH, 4);
   ctx.fill();
 
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
   ctx.lineWidth = 1;
   for (let rx = x + 7; rx < x + o.w - 4; rx += 7) {
     ctx.beginPath();
-    ctx.moveTo(rx, trailerY + 3);
-    ctx.lineTo(rx, trailerY + trailerH - 6);
+    ctx.moveTo(rx, y + 3);
+    ctx.lineTo(rx, y + trailerH - 3);
     ctx.stroke();
   }
 
-  ctx.fillStyle = '#f87171';
-  ctx.fillRect(x + 5, y + o.h - 4, 8, 3);
-  ctx.fillRect(x + o.w - 13, y + o.h - 4, 8, 3);
+  const cabGrad = ctx.createLinearGradient(x, cabY, x + o.w, cabY + cabH);
+  cabGrad.addColorStop(0, '#d97706');
+  cabGrad.addColorStop(1, '#92400e');
+  ctx.fillStyle = cabGrad;
+  drawRoundedRect(ctx, x + 3, cabY, o.w - 6, cabH, 6);
+  ctx.fill();
+
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, x + 7, cabY + cabH - 13, o.w - 14, 8, 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#fde047';
+  for (const mx of [-8, 0, 8]) {
+    ctx.fillRect(o.x + mx - 1.5, cabY + 4, 3, 2.5);
+  }
 }
 
 function drawArcadeCone(ctx: CanvasRenderingContext2D, o: Obstacle) {
@@ -425,23 +396,19 @@ function drawArcadeCone(ctx: CanvasRenderingContext2D, o: Obstacle) {
   ctx.save();
   ctx.translate(o.x, o.y);
 
-  // Shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
   drawRoundedRect(ctx, -half + 2, -half + 3, o.w, o.w, 5);
   ctx.fill();
 
-  // Orange square base
   ctx.fillStyle = '#ea580c';
   drawRoundedRect(ctx, -half, -half, o.w, o.w, 5);
   ctx.fill();
 
-  // Reflective white ring
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
   ctx.arc(0, 0, half * 0.62, 0, Math.PI * 2);
   ctx.fill();
 
-  // Inner bright orange tip
   ctx.fillStyle = '#fb923c';
   ctx.beginPath();
   ctx.arc(0, 0, half * 0.36, 0, Math.PI * 2);
@@ -458,7 +425,6 @@ export const Game = () => {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [userRank, setUserRank] = useState<number | null>(null);
   const sectorsRef = useRef<SectorConfig[]>(FALLBACK_SECTORS);
-  const dateKeyRef = useRef(new Date().toISOString().slice(0, 10));
 
   const [mode, setMode] = useState<'daily' | 'endless'>('daily');
   const [phase, setPhase] = useState<'ready' | 'playing' | 'ended'>('ready');
@@ -494,7 +460,6 @@ export const Game = () => {
     }
   }, []);
 
-  // Signal appReady once & load daily state + leaderboard
   useEffect(() => {
     let active = true;
     void telemetry.appReady().catch(() => {});
@@ -504,13 +469,13 @@ export const Game = () => {
       .then((data: DailyStateResponse | null) => {
         if (active && data) {
           setDailyState(data);
-          if (data.dateKey) dateKeyRef.current = data.dateKey;
           if (data.sectors?.length) {
-            sectorsRef.current = data.sectors;
+            const uniqueSectors = dedupeSectors(data.sectors);
+            sectorsRef.current = uniqueSectors;
             setHud((prev) => ({
               ...prev,
-              sectorLabel: data.sectors[0]?.label ?? prev.sectorLabel,
-              addedBy: data.sectors[0]?.addedBy,
+              sectorLabel: uniqueSectors[0]?.label ?? prev.sectorLabel,
+              addedBy: uniqueSectors[0]?.addedBy,
             }));
           }
         }
@@ -531,7 +496,6 @@ export const Game = () => {
     };
   }, []);
 
-  // Robust keyboard listeners
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -619,7 +583,7 @@ export const Game = () => {
     [refreshLeaderboard]
   );
 
-  // Draw glowing start-line grid when waiting for player to launch
+  // Start-line grid preview
   useEffect(() => {
     if (phase !== 'ready') return;
     const canvas = canvasRef.current;
@@ -650,7 +614,6 @@ export const Game = () => {
     }
     ctx.setLineDash([]);
 
-    // Checkered start line
     const lineY = playerY - 58;
     const sq = 12;
     const cols = Math.floor(ROAD_W / sq);
@@ -674,9 +637,6 @@ export const Game = () => {
 
     window.focus();
     canvas.focus({ preventScroll: true });
-    const sound = soundRef.current;
-    sound.startMusic();
-    const rule = getDailyRule(dateKeyRef.current);
 
     let cancelled = false;
     const sectors = sectorsRef.current;
@@ -690,12 +650,14 @@ export const Game = () => {
     let elapsed = 0;
     let score = 0;
     let nearMisses = 0;
+    let waveCount = 0;
+    let nearMissCombo = 0;
+    let comboTimer = 0;
     let roadOffset = 0;
-    let spawnTimer = 0.8;
+    let spawnTimer = 0.45;
     let hudTimer = 0;
     let lastSectorIndex = -1;
     let bannerText = '';
-    let bannerCredit = '';
     let bannerAlpha = 0;
     let shakeTimer = 0;
 
@@ -732,7 +694,7 @@ export const Game = () => {
         const divider = lane === 0 ? 1 : 2;
         x = ROAD_LEFT + divider * LANE_W;
       } else {
-        x += (Math.random() - 0.5) * 10;
+        x += (Math.random() - 0.5) * 26;
       }
 
       const roll = Math.random();
@@ -782,17 +744,27 @@ export const Game = () => {
     };
 
     const spawnWave = (hazard: HazardType, speedMult: number, sectorIdx: number) => {
-      const formations = sectorIdx === 0 ? [[0], [1], [2]] : [[0], [1], [2], [0, 2], [0, 1], [1, 2]];
-      const laneCenter = (lane: number) => ROAD_LEFT + lane * LANE_W + LANE_W / 2;
-      const openLane = (lanes: number[]) => [0, 1, 2].find((lane) => !lanes.includes(lane)) ?? 1;
-      const gapIsOpen = (lane: number) =>
-        !obstacles.some((o) => Math.abs(o.x - laneCenter(lane)) < LANE_W * 0.42 && o.y < 170);
-      const usable = formations.filter((lanes) => gapIsOpen(openLane(lanes)));
-      const pool = usable.length > 0 ? usable : formations;
-      const lanes = pool[Math.floor(Math.random() * pool.length)]!;
-      lanes.forEach((lane, i) => {
-        spawnSingle(lane, hazard, speedMult, i * 72, false);
-      });
+      waveCount += 1;
+
+      const playerLane = Math.max(
+        0,
+        Math.min(LANE_COUNT - 1, Math.floor((playerX - ROAD_LEFT) / LANE_W))
+      );
+
+      // Force an obstacle into the player's lane on every 2nd wave so lane-camping is impossible
+      const targetPlayer = waveCount % 2 === 0;
+      const primaryLane = targetPlayer ? playerLane : Math.floor(Math.random() * LANE_COUNT);
+
+      const straddleChance = sectorIdx === 0 ? 0.08 : Math.min(0.24, sectorIdx * 0.06);
+      const doubleChance = sectorIdx === 0 ? 0.25 : Math.min(0.55, 0.25 + sectorIdx * 0.09);
+
+      const straddle = !targetPlayer && Math.random() < straddleChance;
+      spawnSingle(primaryLane, hazard, speedMult, 0, straddle);
+
+      if (!straddle && Math.random() < doubleChance) {
+        const otherLane = (primaryLane + 1 + Math.floor(Math.random() * 2)) % LANE_COUNT;
+        spawnSingle(otherLane, hazard, speedMult, 55 + Math.random() * 45, false);
+      }
     };
 
     const triggerCrashBurst = (cx: number, cy: number) => {
@@ -823,6 +795,11 @@ export const Game = () => {
 
       elapsed += dt;
       if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
+      if (comboTimer > 0) {
+        comboTimer = Math.max(0, comboTimer - dt);
+        if (comboTimer === 0) nearMissCombo = 0;
+      }
+
       const totalDailyTime = sectors.length * SECTOR_DURATION;
 
       if (mode === 'daily' && elapsed >= totalDailyTime) {
@@ -831,7 +808,7 @@ export const Game = () => {
         const icons = sectors.map((s) => HAZARD_ICON[s.hazard]).join('') + '🏁';
         void finishRun({
           mode: 'daily',
-          score: Math.round((score + 500) * rule.scoreMult),
+          score: Math.round(score + 500),
           sectorsCleared: sectors.length,
           nearMisses,
           survived: true,
@@ -849,7 +826,6 @@ export const Game = () => {
         }
         lastSectorIndex = rawIndex;
         bannerText = `${HAZARD_ICON[sector.hazard]} ${sector.label.toUpperCase()}`;
-        bannerCredit = sector.addedBy ? `u/${sector.addedBy}` : '';
         bannerAlpha = 1.4;
       }
       if (bannerAlpha > 0) {
@@ -862,7 +838,7 @@ export const Game = () => {
       const baseRamp = 0.88 + Math.min(rawIndex, 4) * 0.1;
       const hazardBoost = isFast ? 0.2 : sector.hazard === 'fog' ? 0.05 : 0;
       const endlessBoost = mode === 'endless' ? Math.min(elapsed * 0.014, 0.85) : 0;
-      const speedMult = Math.max(0.7, baseRamp + hazardBoost + endlessBoost + rule.pace);
+      const speedMult = baseRamp + hazardBoost + endlessBoost;
 
       const accel = isIce ? 640 : 1950;
       const friction = isIce ? 0.96 : 0.82;
@@ -886,18 +862,18 @@ export const Game = () => {
         vx = 0;
       }
 
-      // Drift skid marks + fiery orange/gold drift sparks
-      if (Math.abs(vx) > (isIce ? 65 : 135)) {
-        skids.push({ x: playerX - 13, y: playerY + 26, alpha: 0.42 });
-        skids.push({ x: playerX + 13, y: playerY + 26, alpha: 0.42 });
+      // Drift skid marks + fiery orange/gold drift sparks on every sharp weave
+      if (Math.abs(vx) > (isIce ? 45 : 85)) {
+        skids.push({ x: playerX - 13, y: playerY + 26, alpha: 0.45 });
+        skids.push({ x: playerX + 13, y: playerY + 26, alpha: 0.45 });
 
-        if (Math.random() < 0.75) {
+        if (Math.random() < 0.85) {
           const sparkDir = vx > 0 ? -1 : 1;
           particles.push({
             x: playerX + sparkDir * 12 + (Math.random() - 0.5) * 6,
             y: playerY + 28,
-            vx: sparkDir * (35 + Math.random() * 65),
-            vy: 140 + Math.random() * 110,
+            vx: sparkDir * (40 + Math.random() * 70),
+            vy: 145 + Math.random() * 110,
             life: 0.22 + Math.random() * 0.14,
             maxLife: 0.36,
             size: 2.5 + Math.random() * 2,
@@ -913,14 +889,13 @@ export const Game = () => {
         if (s.alpha <= 0 || s.y > CANVAS_H) skids.splice(i, 1);
       }
 
-      score += dt * 45 * speedMult * rule.scoreMult;
+      score += dt * 45 * speedMult;
       roadOffset = (roadOffset + 340 * speedMult * dt) % 44;
 
       spawnTimer -= dt;
       if (spawnTimer <= 0) {
         spawnWave(sector.hazard, speedMult, rawIndex);
-        const sectorBase =
-          rawIndex === 0 ? 1.35 : Math.max(0.62, 1.05 - Math.min(rawIndex, 4) * 0.11);
+        const sectorBase = Math.max(0.62, 1.05 - Math.min(rawIndex, 4) * 0.11);
         const hazardAdj = sector.hazard === 'cones' ? -0.06 : isFast ? -0.04 : 0;
         spawnTimer = Math.max(0.42, (sectorBase + hazardAdj) / Math.sqrt(speedMult));
       }
@@ -953,15 +928,21 @@ export const Game = () => {
           return;
         }
 
-        if (!o.nearMissed && o.y > playerY && dx < hitX + 24 && dy < hitY + 24) {
+        // Tighter, earned near-miss zone with escalating combo multiplier
+        if (!o.nearMissed && o.y > playerY && dx < hitX + 10 && dy < hitY + 12) {
           o.nearMissed = true;
           nearMisses += 1;
-          score += 150 * rule.scoreMult;
-          soundRef.current.playNearMiss();
+          nearMissCombo = Math.min(5, nearMissCombo + 1);
+          comboTimer = 3.5;
+          const bonus = 150 * nearMissCombo;
+          score += bonus;
+          soundRef.current.playNearMiss(nearMissCombo);
           void telemetry
             .interaction({ action: 'near_miss', actionDetails: String(nearMisses) })
             .catch(() => {});
-          floats.push({ x: playerX, y: playerY - 38, text: 'NEAR MISS +150', alpha: 1 });
+          const label =
+            nearMissCombo > 1 ? `DRIFT x${nearMissCombo} +${bonus}` : `NEAR MISS +${bonus}`;
+          floats.push({ x: playerX, y: playerY - 38, text: label, alpha: 1 });
         }
 
         if (o.y > CANVAS_H + 120) {
@@ -1010,7 +991,6 @@ export const Game = () => {
       ctx.fillStyle = isIce ? '#152238' : '#141624';
       ctx.fillRect(ROAD_LEFT, 0, ROAD_W, CANVAS_H);
 
-      // High-contrast speed lines during Speed Trap or high endless speeds
       if (isFast || speedMult > 1.35) {
         ctx.strokeStyle = isFast ? 'rgba(254, 202, 202, 0.3)' : 'rgba(255, 255, 255, 0.18)';
         ctx.lineWidth = 2;
@@ -1024,19 +1004,16 @@ export const Game = () => {
         }
       }
 
-      // Drift skid marks
       for (const s of skids) {
         ctx.fillStyle = `rgba(5, 6, 12, ${Math.max(0, s.alpha)})`;
         ctx.fillRect(s.x - 3, s.y, 6, 12);
       }
 
-      // Glowing neon road borders
       const railColor = isFast ? '#ef4444' : isIce ? '#38bdf8' : '#f97316';
       const railCore = isFast ? '#fecaca' : isIce ? '#e0f2fe' : '#ffedd5';
       drawNeonRail(ctx, ROAD_LEFT, railColor, railCore);
       drawNeonRail(ctx, ROAD_LEFT + ROAD_W, railColor, railCore);
 
-      // Lane dashes
       ctx.strokeStyle = isIce ? 'rgba(125, 211, 252, 0.45)' : 'rgba(255, 255, 255, 0.24)';
       ctx.lineWidth = 3;
       ctx.setLineDash([22, 22]);
@@ -1050,7 +1027,6 @@ export const Game = () => {
       }
       ctx.setLineDash([]);
 
-      // Obstacles
       for (const o of obstacles) {
         if (o.kind === 'cone') {
           drawArcadeCone(ctx, o);
@@ -1061,7 +1037,6 @@ export const Game = () => {
         }
       }
 
-      // Glowing drift & crash spark particles
       for (const p of particles) {
         ctx.save();
         ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
@@ -1072,11 +1047,9 @@ export const Game = () => {
         ctx.restore();
       }
 
-      // Player drift car
-      const tilt = (vx / maxSpeed) * (isIce ? 0.3 : 0.16);
+      const tilt = (vx / maxSpeed) * (isIce ? 0.3 : 0.18);
       drawPlayerCar(ctx, playerX, playerY, playerW, playerH, tilt);
 
-      // Midnight Fog overlay
       if (sector.hazard === 'fog') {
         const grad = ctx.createRadialGradient(
           playerX,
@@ -1093,29 +1066,21 @@ export const Game = () => {
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
       }
 
-      // Sector Transition Banner
       if (bannerAlpha > 0) {
         ctx.save();
         ctx.globalAlpha = Math.min(1, bannerAlpha);
-        const boxH = bannerCredit ? 46 : 36;
         ctx.fillStyle = 'rgba(9, 10, 18, 0.86)';
-        ctx.fillRect(ROAD_LEFT + 6, 78, ROAD_W - 12, boxH);
+        ctx.fillRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
         ctx.strokeStyle = railColor;
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(ROAD_LEFT + 6, 78, ROAD_W - 12, boxH);
-        ctx.font = 'italic 900 13px system-ui, sans-serif';
+        ctx.strokeRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
+        ctx.font = 'italic 900 14px system-ui, sans-serif';
         ctx.fillStyle = '#ffedd5';
         ctx.textAlign = 'center';
-        ctx.fillText(bannerText, CANVAS_W / 2, bannerCredit ? 98 : 101);
-        if (bannerCredit) {
-          ctx.font = '11px ui-monospace, monospace';
-          ctx.fillStyle = '#fdba74';
-          ctx.fillText(bannerCredit, CANVAS_W / 2, 114);
-        }
+        ctx.fillText(bannerText, CANVAS_W / 2, 107);
         ctx.restore();
       }
 
-      // Floating Near-Miss text
       ctx.font = 'italic 900 13px system-ui, sans-serif';
       ctx.textAlign = 'center';
       for (const f of floats) {
@@ -1131,7 +1096,6 @@ export const Game = () => {
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
-      sound.stopMusic();
     };
   }, [phase, mode, runKey, finishRun]);
 
@@ -1156,8 +1120,6 @@ export const Game = () => {
   const toggleMute = () => {
     const next = !muted;
     soundRef.current.muted = next;
-    if (next) soundRef.current.stopMusic();
-    else if (phase === 'playing') soundRef.current.startMusic();
     setMuted(next);
   };
 
@@ -1319,7 +1281,6 @@ export const Game = () => {
               </div>
             </div>
 
-            {/* Live Daily Top-5 Leaderboard */}
             {leaderboard.length > 0 && (
               <div className="w-full bg-[#121424]/90 border border-orange-500/20 rounded-lg p-2.5 mb-3 text-left font-mono text-[11px]">
                 <div className="flex items-center justify-between text-zinc-400 mb-1.5">
@@ -1389,7 +1350,6 @@ export const Game = () => {
         )}
       </div>
 
-      {/* Subtle Controls Hint */}
       <div className="text-[11px] font-mono text-zinc-500 mt-2">
         ← / → or A / D • Hold Left / Right side on mobile
       </div>
