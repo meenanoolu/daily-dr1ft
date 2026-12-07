@@ -6,6 +6,7 @@ import type {
   HazardType,
   SectorConfig,
 } from '../../shared/types/game';
+import { getDailyRule } from '../../shared/dailyRule';
 
 export const api = new Hono();
 
@@ -311,8 +312,9 @@ api.post('/share', async (c) => {
       await redis.set(pinnedKey, pinnedCommentId);
     }
 
+    const rule = getDailyRule(dateKey);
     const scoreText =
-      `**Daily Drift • ${dateKey}**\n` +
+      `**Daily Drift • ${dateKey} • ${rule.name}**\n` +
       `${body.sectorIcons ?? '🛣️'}\n` +
       `u/${username} — Score: **${Math.round(Number(body.score) || 0)}** | Sectors: **${Math.round(Number(body.sectorsCleared) || 0)}/5** | Near-Misses: **${Math.round(Number(body.nearMisses) || 0)}**`;
 

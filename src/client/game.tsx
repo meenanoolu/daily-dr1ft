@@ -4,6 +4,7 @@ import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { telemetry } from '@devvit/analytics/client/reddit';
 import type { DailyStateResponse, HazardType, SectorConfig } from '../shared/types/game';
+import { getDailyRule } from '../shared/dailyRule';
 
 const CANVAS_W = 360;
 const CANVAS_H = 560;
@@ -457,6 +458,7 @@ export const Game = () => {
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [userRank, setUserRank] = useState<number | null>(null);
   const sectorsRef = useRef<SectorConfig[]>(FALLBACK_SECTORS);
+  const dateKeyRef = useRef(new Date().toISOString().slice(0, 10));
 
   const [mode, setMode] = useState<'daily' | 'endless'>('daily');
   const [phase, setPhase] = useState<'ready' | 'playing' | 'ended'>('ready');
@@ -502,6 +504,7 @@ export const Game = () => {
       .then((data: DailyStateResponse | null) => {
         if (active && data) {
           setDailyState(data);
+          if (data.dateKey) dateKeyRef.current = data.dateKey;
           if (data.sectors?.length) {
             sectorsRef.current = data.sectors;
             setHud((prev) => ({
@@ -671,7 +674,9 @@ export const Game = () => {
 
     window.focus();
     canvas.focus({ preventScroll: true });
-    soundRef.current.startMusic();
+    const sound = soundRef.current;
+    sound.startMusic();
+    const rule = getDailyRule(dateKeyRef.current);
 
     let cancelled = false;
     const sectors = sectorsRef.current;
@@ -826,7 +831,7 @@ export const Game = () => {
         const icons = sectors.map((s) => HAZARD_ICON[s.hazard]).join('') + '🏁';
         void finishRun({
           mode: 'daily',
-          score: Math.round(score + 500),
+          score: Math.round((score + 500) * rule.scoreMult),
           sectorsCleared: sectors.length,
           nearMisses,
           survived: true,
@@ -857,7 +862,7 @@ export const Game = () => {
       const baseRamp = 0.88 + Math.min(rawIndex, 4) * 0.1;
       const hazardBoost = isFast ? 0.2 : sector.hazard === 'fog' ? 0.05 : 0;
       const endlessBoost = mode === 'endless' ? Math.min(elapsed * 0.014, 0.85) : 0;
-      const speedMult = baseRamp + hazardBoost + endlessBoost;
+      const speedMult = Math.max(0.7, baseRamp + hazardBoost + endlessBoost + rule.pace);
 
       const accel = isIce ? 640 : 1950;
       const friction = isIce ? 0.96 : 0.82;
@@ -908,7 +913,7 @@ export const Game = () => {
         if (s.alpha <= 0 || s.y > CANVAS_H) skids.splice(i, 1);
       }
 
-      score += dt * 45 * speedMult;
+      score += dt * 45 * speedMult * rule.scoreMult;
       roadOffset = (roadOffset + 340 * speedMult * dt) % 44;
 
       spawnTimer -= dt;
@@ -951,7 +956,7 @@ export const Game = () => {
         if (!o.nearMissed && o.y > playerY && dx < hitX + 24 && dy < hitY + 24) {
           o.nearMissed = true;
           nearMisses += 1;
-          score += 150;
+          score += 150 * rule.scoreMult;
           soundRef.current.playNearMiss();
           void telemetry
             .interaction({ action: 'near_miss', actionDetails: String(nearMisses) })
@@ -1126,7 +1131,7 @@ export const Game = () => {
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
-      soundRef.current.stopMusic();
+      sound.stopMusic();
     };
   }, [phase, mode, runKey, finishRun]);
 

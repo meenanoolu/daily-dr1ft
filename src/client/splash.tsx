@@ -4,6 +4,7 @@ import { requestExpandedMode } from '@devvit/web/client';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DailyStateResponse, HazardType } from '../shared/types/game';
+import { getDailyRule } from '../shared/dailyRule';
 
 const HAZARD_META: Record<HazardType, { icon: string; badge: string }> = {
   normal: { icon: '🛣️', badge: 'bg-zinc-800 text-zinc-200 border-zinc-700' },
@@ -31,6 +32,8 @@ export const Splash = () => {
       active = false;
     };
   }, []);
+
+  const rule = getDailyRule(state?.dateKey ?? new Date().toISOString().slice(0, 10));
 
   return (
     <div className="flex flex-col justify-between min-h-screen bg-[#0d0f12] text-zinc-100 p-4 sm:p-6 select-none">
@@ -60,10 +63,13 @@ export const Splash = () => {
           DAILY <span className="text-orange-500">DR1FT</span>
         </h1>
         <p className="text-xs sm:text-sm text-zinc-400 mt-1.5 max-w-xs">
-          Sector 1 is today's shared road. Comment{' '}
+          One shared 40-second road. Dodge through the open lane. A near-miss scores. Comment{' '}
           <span className="font-mono text-zinc-200">!trucks !fog !ice !cones !fast</span> to rewrite
           the last three sectors for everyone.
         </p>
+        <div className="mt-3 text-[11px] font-mono uppercase tracking-wider text-orange-300">
+          {rule.name} · {rule.detail}
+        </div>
         {state?.sectors?.[1] && (
           <div className="mt-3 text-[11px] font-mono uppercase tracking-wider text-orange-300">
             Today's road · {HAZARD_META[state.sectors[1].hazard].icon} {state.sectors[1].label}
