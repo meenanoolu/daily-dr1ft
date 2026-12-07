@@ -118,12 +118,14 @@ function dedupeSectors(sectors: SectorConfig[]): SectorConfig[] {
   });
 }
 
-// 16-step synthwave bass & lead frequencies (A minor driving groove)
+// 32-step (2-bar) synthwave bass & softer lead groove in A minor
 const BASS_NOTES = [
   110, 110, 110, 110, 87.31, 87.31, 87.31, 87.31, 98, 98, 98, 98, 130.81, 130.81, 123.47, 110,
+  110, 110, 110, 110, 87.31, 87.31, 87.31, 87.31, 73.42, 73.42, 82.41, 82.41, 98, 98, 110, 110,
 ];
 const LEAD_NOTES = [
-  440, 0, 523.25, 0, 659.25, 0, 523.25, 440, 392, 0, 493.88, 0, 587.33, 523.25, 493.88, 0,
+  440, 0, 523.25, 0, 659.25, 0, 523.25, 0, 392, 0, 493.88, 0, 587.33, 0, 523.25, 0,
+  440, 0, 0, 523.25, 659.25, 0, 783.99, 0, 659.25, 0, 587.33, 0, 523.25, 493.88, 440, 0,
 ];
 
 class SoundEngine {
@@ -195,7 +197,7 @@ class SoundEngine {
     if (!ctx) return;
 
     const now = ctx.currentTime;
-    const idx = this.musicStep % 16;
+    const idx = this.musicStep % 32;
     this.musicStep += 1;
 
     const bassFreq = BASS_NOTES[idx] ?? 110;
@@ -205,8 +207,8 @@ class SoundEngine {
     bassOsc.type = 'sawtooth';
     bassOsc.frequency.setValueAtTime(bassFreq, now);
     bassFilter.type = 'lowpass';
-    bassFilter.frequency.setValueAtTime(520, now);
-    bassGain.gain.setValueAtTime(0.055, now);
+    bassFilter.frequency.setValueAtTime(480, now);
+    bassGain.gain.setValueAtTime(0.05, now);
     bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
     bassOsc.connect(bassFilter);
     bassFilter.connect(bassGain);
@@ -220,7 +222,7 @@ class SoundEngine {
       kickOsc.type = 'sine';
       kickOsc.frequency.setValueAtTime(125, now);
       kickOsc.frequency.exponentialRampToValueAtTime(42, now + 0.08);
-      kickGain.gain.setValueAtTime(0.09, now);
+      kickGain.gain.setValueAtTime(0.085, now);
       kickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
       kickOsc.connect(kickGain);
       kickGain.connect(ctx.destination);
@@ -228,18 +230,19 @@ class SoundEngine {
       kickOsc.stop(now + 0.095);
     }
 
+    // Softer triangle-wave lead so it grooves without fatigue
     const leadFreq = LEAD_NOTES[idx] ?? 0;
     if (leadFreq > 0) {
       const leadOsc = ctx.createOscillator();
       const leadGain = ctx.createGain();
-      leadOsc.type = 'square';
+      leadOsc.type = 'triangle';
       leadOsc.frequency.setValueAtTime(leadFreq, now);
-      leadGain.gain.setValueAtTime(0.022, now);
-      leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      leadGain.gain.setValueAtTime(0.018, now);
+      leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
       leadOsc.connect(leadGain);
       leadGain.connect(ctx.destination);
       leadOsc.start(now);
-      leadOsc.stop(now + 0.095);
+      leadOsc.stop(now + 0.115);
     }
   }
 
@@ -420,19 +423,16 @@ function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
   drawRoundedRect(ctx, x + 0.5, y + 0.5, o.w - 1, o.h - 1, 9);
   ctx.stroke();
 
-  // Front windshield (top, facing forward) & rear window (bottom)
   ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
   drawRoundedRect(ctx, x + 5, y + 11, o.w - 10, 11, 3);
   ctx.fill();
   drawRoundedRect(ctx, x + 6, y + o.h - 17, o.w - 12, 8, 3);
   ctx.fill();
 
-  // Headlights (top)
   ctx.fillStyle = '#fef08a';
   ctx.fillRect(x + 4, y + 1, 6, 3);
   ctx.fillRect(x + o.w - 10, y + 1, 6, 3);
 
-  // Glowing red taillights (bottom, facing player)
   ctx.save();
   ctx.shadowColor = '#ef4444';
   ctx.shadowBlur = 6;
@@ -445,17 +445,14 @@ function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
 function drawSemiTruck(ctx: CanvasRenderingContext2D, o: Obstacle) {
   const x = o.x - o.w / 2;
   const y = o.y - o.h / 2;
-  // Cab at TOP (facing forward), ribbed trailer at BOTTOM (rear)
   const cabH = o.h * 0.32;
   const trailerY = y + cabH + 2;
   const trailerH = o.h - cabH - 2;
 
-  // Shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
   drawRoundedRect(ctx, x + 3, y + 5, o.w, o.h, 6);
   ctx.fill();
 
-  // Bronze/orange cab at TOP
   const cabGrad = ctx.createLinearGradient(x, y, x + o.w, y + cabH);
   cabGrad.addColorStop(0, '#d97706');
   cabGrad.addColorStop(1, '#92400e');
@@ -463,23 +460,19 @@ function drawSemiTruck(ctx: CanvasRenderingContext2D, o: Obstacle) {
   drawRoundedRect(ctx, x + 3, y, o.w - 6, cabH, 6);
   ctx.fill();
 
-  // Cab headlights (top edge)
   ctx.fillStyle = '#fef08a';
   ctx.fillRect(x + 6, y + 1, 6, 3);
   ctx.fillRect(x + o.w - 12, y + 1, 6, 3);
 
-  // Cab windshield (facing forward/up)
   ctx.fillStyle = '#0f172a';
   drawRoundedRect(ctx, x + 6, y + 7, o.w - 12, 9, 2);
   ctx.fill();
 
-  // Amber roof marker lights
   ctx.fillStyle = '#fde047';
   for (const mx of [-7, 0, 7]) {
     ctx.fillRect(o.x + mx - 1.5, y + cabH - 7, 3, 2.5);
   }
 
-  // Silver ribbed trailer at BOTTOM
   const trailerGrad = ctx.createLinearGradient(x, trailerY, x + o.w, trailerY);
   trailerGrad.addColorStop(0, '#94a3b8');
   trailerGrad.addColorStop(0.5, '#cbd5e1');
@@ -488,7 +481,6 @@ function drawSemiTruck(ctx: CanvasRenderingContext2D, o: Obstacle) {
   drawRoundedRect(ctx, x, trailerY, o.w, trailerH, 4);
   ctx.fill();
 
-  // Trailer ribs
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
   ctx.lineWidth = 1;
   for (let rx = x + 6; rx < x + o.w - 4; rx += 6) {
@@ -498,7 +490,6 @@ function drawSemiTruck(ctx: CanvasRenderingContext2D, o: Obstacle) {
     ctx.stroke();
   }
 
-  // Rear red taillights on trailer bottom
   ctx.save();
   ctx.shadowColor = '#ef4444';
   ctx.shadowBlur = 7;
@@ -620,15 +611,40 @@ export const Game = () => {
     };
   }, []);
 
+  const startRun = useCallback((nextMode: 'daily' | 'endless') => {
+    soundRef.current.unlock();
+    soundRef.current.startMusic();
+    void telemetry.startJourney().catch(() => {});
+    keysRef.current = { left: false, right: false };
+    setHud({
+      score: 0,
+      sectorIndex: 0,
+      sectorLabel: sectorsRef.current[0]?.label ?? 'Open Highway',
+      addedBy: sectorsRef.current[0]?.addedBy,
+      nearMisses: 0,
+      progressPct: nextMode === 'endless' ? 100 : 0,
+    });
+    setMode(nextMode);
+    setSummary(null);
+    setPhase('playing');
+    setRunKey((k) => k + 1);
+  }, []);
+
+  // Keyboard steering + Space/Enter instant launch & retry
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.key === 'ArrowLeft' ||
         e.key === 'ArrowRight' ||
         e.key === 'ArrowUp' ||
-        e.key === 'ArrowDown'
+        e.key === 'ArrowDown' ||
+        e.key === ' '
       ) {
         e.preventDefault();
+      }
+      if ((e.key === ' ' || e.key === 'Enter') && (phase === 'ready' || phase === 'ended')) {
+        startRun(phase === 'ended' ? mode : 'daily');
+        return;
       }
       if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keysRef.current.left = true;
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keysRef.current.right = true;
@@ -649,7 +665,7 @@ export const Game = () => {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, []);
+  }, [phase, mode, startRun]);
 
   const finishRun = useCallback(
     async (result: RunSummary) => {
@@ -779,7 +795,7 @@ export const Game = () => {
     let nearMissCombo = 0;
     let comboTimer = 0;
     let roadOffset = 0;
-    let spawnTimer = 0.4;
+    let spawnTimer = 0.8; // 0.8s grace window on launch/retry
     let hudTimer = 0;
     let lastSectorIndex = -1;
     let bannerText = '';
@@ -807,18 +823,23 @@ export const Game = () => {
       };
     };
 
-    const spawnSingle = (lane: number, hazard: HazardType, speedMult: number, yOffset = 0) => {
-      // Center tightly in the 4-lane grid with slight natural jitter
+    const spawnSingle = (
+      lane: number,
+      hazard: HazardType,
+      speedMult: number,
+      yOffset = 0,
+      syncedSpeed?: number
+    ) => {
       const x = ROAD_LEFT + lane * LANE_W + LANE_W / 2 + (Math.random() - 0.5) * 10;
       const roll = Math.random();
 
-      if (hazard === 'cones' && roll < 0.58) {
+      if (hazard === 'cones' && roll < 0.78) {
         obstacles.push({
           x,
           y: -30 - yOffset,
           w: 26,
           h: 26,
-          speed: 275 * speedMult,
+          speed: syncedSpeed ?? 275 * speedMult,
           kind: 'cone',
           color: '#f97316',
           colorDark: '#c2410c',
@@ -827,13 +848,13 @@ export const Game = () => {
         return;
       }
 
-      if (hazard === 'trucks' && roll < 0.62) {
+      if (hazard === 'trucks' && roll < 0.65) {
         obstacles.push({
           x,
           y: -95 - yOffset,
           w: 44,
           h: 102,
-          speed: 235 * speedMult,
+          speed: syncedSpeed ?? 235 * speedMult,
           kind: 'truck',
           color: '#d97706',
           colorDark: '#92400e',
@@ -848,7 +869,7 @@ export const Game = () => {
         y: -60 - yOffset,
         w: 36,
         h: 58,
-        speed: (260 + Math.random() * 55) * speedMult,
+        speed: syncedSpeed ?? (260 + Math.random() * 50) * speedMult,
         kind: 'car',
         color: pal.light,
         colorDark: pal.dark,
@@ -864,7 +885,6 @@ export const Game = () => {
         Math.min(LANE_COUNT - 1, Math.floor((playerX - ROAD_LEFT) / LANE_W))
       );
 
-      // Always leave at least 1 open lane, but target the player's current lane frequently
       const lanes = [0, 1, 2, 3];
       const chosen = new Set<number>();
 
@@ -874,21 +894,27 @@ export const Game = () => {
         chosen.add(lanes[Math.floor(Math.random() * lanes.length)]!);
       }
 
-      // 2 obstacles early, scaling up to 3-lane walls in later sectors (always 1 guaranteed gap)
-      const wantCount =
+      // Cap truck waves to max 2 obstacles and sync wave speed to prevent 4-lane speed-mismatch walls
+      const maxForHazard = hazard === 'trucks' ? 2 : 3;
+      const wantCount = Math.min(
+        maxForHazard,
         sectorIdx >= 2 && Math.random() < 0.42
           ? 3
           : Math.random() < 0.55 + sectorIdx * 0.08
             ? 2
-            : 1;
+            : 1
+      );
 
       while (chosen.size < wantCount) {
         chosen.add(lanes[Math.floor(Math.random() * lanes.length)]!);
       }
 
+      const waveSpeed =
+        hazard === 'trucks' ? 235 * speedMult : (255 + Math.random() * 35) * speedMult;
+
       let idx = 0;
       for (const lane of chosen) {
-        spawnSingle(lane, hazard, speedMult, idx * (28 + Math.random() * 28));
+        spawnSingle(lane, hazard, speedMult, idx * (28 + Math.random() * 28), waveSpeed);
         idx += 1;
       }
     };
@@ -1223,25 +1249,6 @@ export const Game = () => {
     };
   }, [phase, mode, runKey, finishRun]);
 
-  const startRun = (nextMode: 'daily' | 'endless') => {
-    soundRef.current.unlock();
-    soundRef.current.startMusic();
-    void telemetry.startJourney().catch(() => {});
-    keysRef.current = { left: false, right: false };
-    setHud({
-      score: 0,
-      sectorIndex: 0,
-      sectorLabel: sectorsRef.current[0]?.label ?? 'Open Highway',
-      addedBy: sectorsRef.current[0]?.addedBy,
-      nearMisses: 0,
-      progressPct: nextMode === 'endless' ? 100 : 0,
-    });
-    setMode(nextMode);
-    setSummary(null);
-    setPhase('playing');
-    setRunKey((k) => k + 1);
-  };
-
   const toggleMute = () => {
     const next = !muted;
     soundRef.current.setMuted(next);
@@ -1367,7 +1374,7 @@ export const Game = () => {
             </div>
             <div className="px-5 py-2.5 rounded-xl bg-[#090a12]/90 border border-orange-500/75 shadow-[0_0_24px_rgba(249,115,22,0.35)] text-center">
               <div className="text-sm font-black tracking-wider text-white">
-                CLICK ANYWHERE TO LAUNCH
+                CLICK OR PRESS SPACE TO LAUNCH
               </div>
               <div className="text-[11px] font-mono text-orange-200/80 mt-0.5">
                 ← / → or A / D • Hold Left / Right on mobile
@@ -1451,7 +1458,7 @@ export const Game = () => {
                   onClick={() => startRun('daily')}
                   className="py-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-white font-semibold text-xs cursor-pointer border border-zinc-700"
                 >
-                  Retry Daily
+                  Retry Daily (Space)
                 </button>
                 <button
                   onClick={() => startRun('endless')}
@@ -1476,7 +1483,7 @@ export const Game = () => {
       </div>
 
       <div className="text-[11px] font-mono text-zinc-500 mt-2">
-        ← / → or A / D • Hold Left / Right side on mobile
+        ← / → or A / D • Space to Retry • Hold Left / Right on mobile
       </div>
     </div>
   );
