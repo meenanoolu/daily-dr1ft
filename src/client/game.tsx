@@ -162,6 +162,63 @@ class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.3);
   }
+
+  private musicTimer: number | null = null;
+  private nextNoteAt = 0;
+  private stepIndex = 0;
+  private musicOn = false;
+
+  public startMusic() {
+    if (this.musicOn || this.muted) return;
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.musicOn = true;
+    this.stepIndex = 0;
+    this.nextNoteAt = ctx.currentTime + 0.06;
+    this.scheduleMusic();
+  }
+
+  public stopMusic() {
+    this.musicOn = false;
+    if (this.musicTimer !== null) {
+      window.clearTimeout(this.musicTimer);
+      this.musicTimer = null;
+    }
+  }
+
+  private scheduleMusic = () => {
+    const ctx = this.ctx;
+    if (!ctx || !this.musicOn || this.muted) {
+      this.musicOn = false;
+      return;
+    }
+    while (this.nextNoteAt < ctx.currentTime + 0.25) {
+      this.playBeat(this.stepIndex % 8, this.nextNoteAt);
+      this.nextNoteAt += 0.15;
+      this.stepIndex += 1;
+    }
+    this.musicTimer = window.setTimeout(this.scheduleMusic, 60);
+  };
+
+  private playBeat(step: number, when: number) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const tone = (freq: number, dur: number, type: OscillatorType, gainValue: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, when);
+      gain.gain.setValueAtTime(gainValue, when);
+      gain.gain.exponentialRampToValueAtTime(0.001, when + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(when);
+      osc.stop(when + dur);
+    };
+    if (step % 2 === 0) tone(step % 4 === 0 ? 82 : 110, 0.12, 'square', 0.045);
+    if (step === 0 || step === 4) tone(58, 0.16, 'sine', 0.08);
+    tone(1600, 0.03, 'square', step % 2 === 0 ? 0.02 : 0.012);
+  }
 }
 
 function drawRoundedRect(
@@ -304,66 +361,62 @@ function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
 
   // Front & rear tinted glass
   ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-  drawRoundedRect(ctx, x + 6, y + o.h - 22, o.w - 12, 11, 3);
+  drawRoundedRect(ctx, x + 7, y + 8, o.w - 14, 8, 3);
   ctx.fill();
-  drawRoundedRect(ctx, x + 7, y + 9, o.w - 14, 8, 3);
+  drawRoundedRect(ctx, x + 6, y + o.h - 18, o.w - 12, 10, 3);
   ctx.fill();
 
-  // Taillights (top edge)
   ctx.fillStyle = '#f87171';
-  ctx.fillRect(x + 5, y + 1, 8, 3);
-  ctx.fillRect(x + o.w - 13, y + 1, 8, 3);
+  ctx.fillRect(x + 5, y + o.h - 4, 8, 3);
+  ctx.fillRect(x + o.w - 13, y + o.h - 4, 8, 3);
 }
 
 function drawSemiTruck(ctx: CanvasRenderingContext2D, o: Obstacle) {
   const x = o.x - o.w / 2;
   const y = o.y - o.h / 2;
-  const trailerH = o.h * 0.66;
-  const cabY = y + trailerH + 2;
-  const cabH = o.h - trailerH - 2;
+  const cabH = o.h * 0.34;
+  const trailerY = y + cabH + 2;
+  const trailerH = o.h - cabH - 2;
 
-  // Shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
   drawRoundedRect(ctx, x + 3, y + 5, o.w, o.h, 6);
   ctx.fill();
 
-  // Silver ribbed trailer
-  const trailerGrad = ctx.createLinearGradient(x, y, x + o.w, y);
+  const cabGrad = ctx.createLinearGradient(x, y, x + o.w, y + cabH);
+  cabGrad.addColorStop(0, '#f59e0b');
+  cabGrad.addColorStop(1, '#92400e');
+  ctx.fillStyle = cabGrad;
+  drawRoundedRect(ctx, x + 3, y, o.w - 6, cabH, 6);
+  ctx.fill();
+
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, x + 7, y + 3, o.w - 14, 8, 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#fef9c3';
+  ctx.fillRect(x + 6, y + 1, 7, 3);
+  ctx.fillRect(x + o.w - 13, y + 1, 7, 3);
+
+  const trailerGrad = ctx.createLinearGradient(x, trailerY, x + o.w, trailerY);
   trailerGrad.addColorStop(0, '#94a3b8');
   trailerGrad.addColorStop(0.5, '#cbd5e1');
   trailerGrad.addColorStop(1, '#64748b');
   ctx.fillStyle = trailerGrad;
-  drawRoundedRect(ctx, x, y, o.w, trailerH, 4);
+  drawRoundedRect(ctx, x, trailerY, o.w, trailerH, 4);
   ctx.fill();
 
-  // Trailer ribs
   ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
   ctx.lineWidth = 1;
   for (let rx = x + 7; rx < x + o.w - 4; rx += 7) {
     ctx.beginPath();
-    ctx.moveTo(rx, y + 3);
-    ctx.lineTo(rx, y + trailerH - 3);
+    ctx.moveTo(rx, trailerY + 3);
+    ctx.lineTo(rx, trailerY + trailerH - 6);
     ctx.stroke();
   }
 
-  // Bronze/orange cab
-  const cabGrad = ctx.createLinearGradient(x, cabY, x + o.w, cabY + cabH);
-  cabGrad.addColorStop(0, '#d97706');
-  cabGrad.addColorStop(1, '#92400e');
-  ctx.fillStyle = cabGrad;
-  drawRoundedRect(ctx, x + 3, cabY, o.w - 6, cabH, 6);
-  ctx.fill();
-
-  // Cab windshield
-  ctx.fillStyle = '#0f172a';
-  drawRoundedRect(ctx, x + 7, cabY + cabH - 13, o.w - 14, 8, 2);
-  ctx.fill();
-
-  // Amber roof marker lights
-  ctx.fillStyle = '#fde047';
-  for (const mx of [-8, 0, 8]) {
-    ctx.fillRect(o.x + mx - 1.5, cabY + 4, 3, 2.5);
-  }
+  ctx.fillStyle = '#f87171';
+  ctx.fillRect(x + 5, y + o.h - 4, 8, 3);
+  ctx.fillRect(x + o.w - 13, y + o.h - 4, 8, 3);
 }
 
 function drawArcadeCone(ctx: CanvasRenderingContext2D, o: Obstacle) {
@@ -618,6 +671,7 @@ export const Game = () => {
 
     window.focus();
     canvas.focus({ preventScroll: true });
+    soundRef.current.startMusic();
 
     let cancelled = false;
     const sectors = sectorsRef.current;
@@ -1072,6 +1126,7 @@ export const Game = () => {
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
+      soundRef.current.stopMusic();
     };
   }, [phase, mode, runKey, finishRun]);
 
@@ -1096,6 +1151,8 @@ export const Game = () => {
   const toggleMute = () => {
     const next = !muted;
     soundRef.current.muted = next;
+    if (next) soundRef.current.stopMusic();
+    else if (phase === 'playing') soundRef.current.startMusic();
     setMuted(next);
   };
 
