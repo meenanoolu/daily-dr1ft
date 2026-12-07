@@ -7,7 +7,7 @@ import type { DailyStateResponse, HazardType, SectorConfig } from '../shared/typ
 
 const CANVAS_W = 360;
 const CANVAS_H = 560;
-const ROAD_LEFT = 36;
+const ROAD_LEFT = 34;
 const ROAD_W = CANVAS_W - ROAD_LEFT * 2;
 const LANE_COUNT = 3;
 const LANE_W = ROAD_W / LANE_COUNT;
@@ -30,6 +30,7 @@ interface Obstacle {
   speed: number;
   kind: 'car' | 'truck' | 'cone';
   color: string;
+  colorDark: string;
   nearMissed: boolean;
 }
 
@@ -46,6 +47,8 @@ interface Particle {
   vx: number;
   vy: number;
   life: number;
+  maxLife: number;
+  size: number;
   color: string;
 }
 
@@ -75,6 +78,14 @@ const FALLBACK_SECTORS: SectorConfig[] = [
   { index: 2, hazard: 'fast', label: 'Speed Trap' },
   { index: 3, hazard: 'fog', label: 'Midnight Fog' },
   { index: 4, hazard: 'fast', label: 'Final Stretch' },
+];
+
+const TRAFFIC_PALETTES: Array<{ light: string; dark: string }> = [
+  { light: '#38bdf8', dark: '#1d4ed8' }, // Electric blue
+  { light: '#4ade80', dark: '#15803d' }, // Neon green
+  { light: '#c084fc', dark: '#7e22ce' }, // Violet
+  { light: '#fb7185', dark: '#be123c' }, // Coral red
+  { light: '#facc15', dark: '#ca8a04' }, // Amber gold
 ];
 
 class SoundEngine {
@@ -163,6 +174,226 @@ function drawRoundedRect(
 ) {
   ctx.beginPath();
   ctx.roundRect(x, y, w, h, r);
+}
+
+function drawNeonRail(ctx: CanvasRenderingContext2D, x: number, color: string, coreColor: string) {
+  ctx.save();
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = color;
+  ctx.fillRect(x - 3, 0, 6, CANVAS_H);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = coreColor;
+  ctx.fillRect(x - 1, 0, 2, CANVAS_H);
+  ctx.restore();
+}
+
+function drawPlayerCar(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, tilt: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(tilt);
+
+  // Forward glowing headlight beams
+  for (const hx of [-w / 2 + 8, w / 2 - 8]) {
+    const beam = ctx.createLinearGradient(hx, -h / 2, hx, -h / 2 - 58);
+    beam.addColorStop(0, 'rgba(254, 240, 138, 0.55)');
+    beam.addColorStop(1, 'rgba(254, 240, 138, 0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(hx - 4, -h / 2 + 2);
+    ctx.lineTo(hx + 4, -h / 2 + 2);
+    ctx.lineTo(hx + 16, -h / 2 - 58);
+    ctx.lineTo(hx - 16, -h / 2 - 58);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Ground drop shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+  drawRoundedRect(ctx, -w / 2 + 3, -h / 2 + 5, w, h, 11);
+  ctx.fill();
+
+  // Side mirrors
+  ctx.fillStyle = '#ea580c';
+  drawRoundedRect(ctx, -w / 2 - 3, -8, 4, 8, 2);
+  ctx.fill();
+  drawRoundedRect(ctx, w / 2 - 1, -8, 4, 8, 2);
+  ctx.fill();
+
+  // Metallic fiery orange-red body
+  const bodyGrad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+  bodyGrad.addColorStop(0, '#ff7b00');
+  bodyGrad.addColorStop(0.45, '#ff4500');
+  bodyGrad.addColorStop(1, '#b91c1c');
+  ctx.fillStyle = bodyGrad;
+  drawRoundedRect(ctx, -w / 2, -h / 2, w, h, 11);
+  ctx.fill();
+
+  // Subtle hood racing highlight
+  ctx.strokeStyle = 'rgba(255, 237, 213, 0.35)';
+  ctx.lineWidth = 1.2;
+  drawRoundedRect(ctx, -w / 2 + 1, -h / 2 + 1, w - 2, h - 2, 10);
+  ctx.stroke();
+
+  // Front windshield
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, -w / 2 + 6, -h / 2 + 14, w - 12, 13, 4);
+  ctx.fill();
+  // Windshield gloss
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.fillRect(-w / 2 + 8, -h / 2 + 16, w - 16, 3);
+
+  // Roof panel
+  ctx.fillStyle = '#ea580c';
+  drawRoundedRect(ctx, -w / 2 + 7, -h / 2 + 28, w - 14, 14, 3);
+  ctx.fill();
+
+  // Rear window
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, -w / 2 + 7, h / 2 - 16, w - 14, 8, 3);
+  ctx.fill();
+
+  // Glowing headlights
+  ctx.fillStyle = '#fef9c3';
+  drawRoundedRect(ctx, -w / 2 + 5, -h / 2 + 1, 7, 4, 2);
+  ctx.fill();
+  drawRoundedRect(ctx, w / 2 - 12, -h / 2 + 1, 7, 4, 2);
+  ctx.fill();
+
+  // Glowing red taillights
+  ctx.save();
+  ctx.shadowColor = '#ef4444';
+  ctx.shadowBlur = 8;
+  ctx.fillStyle = '#fca5a5';
+  ctx.fillRect(-w / 2 + 5, h / 2 - 3, 8, 3);
+  ctx.fillRect(w / 2 - 13, h / 2 - 3, 8, 3);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
+  const x = o.x - o.w / 2;
+  const y = o.y - o.h / 2;
+
+  // Soft headlight glow downward
+  const glow = ctx.createRadialGradient(o.x, y + o.h + 4, 2, o.x, y + o.h + 8, 22);
+  glow.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
+  glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - 6, y + o.h - 4, o.w + 12, 26);
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  drawRoundedRect(ctx, x + 2, y + 4, o.w, o.h, 10);
+  ctx.fill();
+
+  // Glossy gradient body
+  const grad = ctx.createLinearGradient(x, y, x + o.w, y + o.h);
+  grad.addColorStop(0, o.color);
+  grad.addColorStop(1, o.colorDark);
+  ctx.fillStyle = grad;
+  drawRoundedRect(ctx, x, y, o.w, o.h, 10);
+  ctx.fill();
+
+  // Body rim highlight
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 1;
+  drawRoundedRect(ctx, x + 0.5, y + 0.5, o.w - 1, o.h - 1, 10);
+  ctx.stroke();
+
+  // Front & rear tinted glass
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  drawRoundedRect(ctx, x + 6, y + o.h - 22, o.w - 12, 11, 3);
+  ctx.fill();
+  drawRoundedRect(ctx, x + 7, y + 9, o.w - 14, 8, 3);
+  ctx.fill();
+
+  // Taillights (top edge)
+  ctx.fillStyle = '#f87171';
+  ctx.fillRect(x + 5, y + 1, 8, 3);
+  ctx.fillRect(x + o.w - 13, y + 1, 8, 3);
+}
+
+function drawSemiTruck(ctx: CanvasRenderingContext2D, o: Obstacle) {
+  const x = o.x - o.w / 2;
+  const y = o.y - o.h / 2;
+  const trailerH = o.h * 0.66;
+  const cabY = y + trailerH + 2;
+  const cabH = o.h - trailerH - 2;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  drawRoundedRect(ctx, x + 3, y + 5, o.w, o.h, 6);
+  ctx.fill();
+
+  // Silver ribbed trailer
+  const trailerGrad = ctx.createLinearGradient(x, y, x + o.w, y);
+  trailerGrad.addColorStop(0, '#94a3b8');
+  trailerGrad.addColorStop(0.5, '#cbd5e1');
+  trailerGrad.addColorStop(1, '#64748b');
+  ctx.fillStyle = trailerGrad;
+  drawRoundedRect(ctx, x, y, o.w, trailerH, 4);
+  ctx.fill();
+
+  // Trailer ribs
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.25)';
+  ctx.lineWidth = 1;
+  for (let rx = x + 7; rx < x + o.w - 4; rx += 7) {
+    ctx.beginPath();
+    ctx.moveTo(rx, y + 3);
+    ctx.lineTo(rx, y + trailerH - 3);
+    ctx.stroke();
+  }
+
+  // Bronze/orange cab
+  const cabGrad = ctx.createLinearGradient(x, cabY, x + o.w, cabY + cabH);
+  cabGrad.addColorStop(0, '#d97706');
+  cabGrad.addColorStop(1, '#92400e');
+  ctx.fillStyle = cabGrad;
+  drawRoundedRect(ctx, x + 3, cabY, o.w - 6, cabH, 6);
+  ctx.fill();
+
+  // Cab windshield
+  ctx.fillStyle = '#0f172a';
+  drawRoundedRect(ctx, x + 7, cabY + cabH - 13, o.w - 14, 8, 2);
+  ctx.fill();
+
+  // Amber roof marker lights
+  ctx.fillStyle = '#fde047';
+  for (const mx of [-8, 0, 8]) {
+    ctx.fillRect(o.x + mx - 1.5, cabY + 4, 3, 2.5);
+  }
+}
+
+function drawArcadeCone(ctx: CanvasRenderingContext2D, o: Obstacle) {
+  const half = o.w / 2;
+  ctx.save();
+  ctx.translate(o.x, o.y);
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  drawRoundedRect(ctx, -half + 2, -half + 3, o.w, o.w, 5);
+  ctx.fill();
+
+  // Orange square base
+  ctx.fillStyle = '#ea580c';
+  drawRoundedRect(ctx, -half, -half, o.w, o.w, 5);
+  ctx.fill();
+
+  // Reflective white ring
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(0, 0, half * 0.62, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Inner bright orange tip
+  ctx.fillStyle = '#fb923c';
+  ctx.beginPath();
+  ctx.arc(0, 0, half * 0.36, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
 }
 
 export const Game = () => {
@@ -332,7 +563,7 @@ export const Game = () => {
     [refreshLeaderboard]
   );
 
-  // Draw static start-line grid when waiting for player to launch
+  // Draw glowing start-line grid when waiting for player to launch
   useEffect(() => {
     if (phase !== 'ready') return;
     const canvas = canvasRef.current;
@@ -342,19 +573,16 @@ export const Game = () => {
 
     const playerX = CANVAS_W / 2;
     const playerY = CANVAS_H - 96;
-    const playerW = 38;
-    const playerH = 60;
 
-    ctx.fillStyle = '#111318';
+    ctx.fillStyle = '#090a12';
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-    ctx.fillStyle = '#1f232b';
+    ctx.fillStyle = '#141624';
     ctx.fillRect(ROAD_LEFT, 0, ROAD_W, CANVAS_H);
 
-    ctx.fillStyle = '#f97316';
-    ctx.fillRect(ROAD_LEFT - 4, 0, 4, CANVAS_H);
-    ctx.fillRect(ROAD_LEFT + ROAD_W, 0, 4, CANVAS_H);
+    drawNeonRail(ctx, ROAD_LEFT, '#f97316', '#ffedd5');
+    drawNeonRail(ctx, ROAD_LEFT + ROAD_W, '#f97316', '#ffedd5');
 
-    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
     ctx.lineWidth = 3;
     ctx.setLineDash([22, 22]);
     for (let lane = 1; lane < LANE_COUNT; lane++) {
@@ -367,7 +595,7 @@ export const Game = () => {
     ctx.setLineDash([]);
 
     // Checkered start line
-    const lineY = playerY - playerH / 2 - 26;
+    const lineY = playerY - 58;
     const sq = 12;
     const cols = Math.floor(ROAD_W / sq);
     for (let row = 0; row < 2; row++) {
@@ -377,22 +605,7 @@ export const Game = () => {
       }
     }
 
-    // Parked drift car
-    ctx.fillStyle = 'rgba(0,0,0,0.45)';
-    drawRoundedRect(ctx, playerX - playerW / 2 + 2, playerY - playerH / 2 + 4, playerW, playerH, 8);
-    ctx.fill();
-
-    ctx.fillStyle = '#ff4500';
-    drawRoundedRect(ctx, playerX - playerW / 2, playerY - playerH / 2, playerW, playerH, 8);
-    ctx.fill();
-
-    ctx.fillStyle = '#0f172a';
-    drawRoundedRect(ctx, playerX - playerW / 2 + 5, playerY - playerH / 2 + 13, playerW - 10, 14, 4);
-    ctx.fill();
-
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(playerX - playerW / 2 + 5, playerY - playerH / 2 + 1, 7, 4);
-    ctx.fillRect(playerX + playerW / 2 - 12, playerY - playerH / 2 + 1, 7, 4);
+    drawPlayerCar(ctx, playerX, playerY, 40, 64, 0);
   }, [phase]);
 
   // Main 60fps Canvas driving loop
@@ -411,8 +624,8 @@ export const Game = () => {
 
     let playerX = CANVAS_W / 2;
     const playerY = CANVAS_H - 96;
-    const playerW = 38;
-    const playerH = 60;
+    const playerW = 40;
+    const playerH = 64;
     let vx = 0;
 
     let elapsed = 0;
@@ -468,11 +681,12 @@ export const Game = () => {
         obstacles.push({
           x,
           y: -30 - yOffset,
-          w: 30,
-          h: 30,
+          w: 28,
+          h: 28,
           speed: 270 * speedMult,
           kind: 'cone',
           color: '#f97316',
+          colorDark: '#c2410c',
           nearMissed: false,
         });
         return;
@@ -483,24 +697,26 @@ export const Game = () => {
           x,
           y: -95 - yOffset,
           w: 50,
-          h: 102,
+          h: 104,
           speed: 235 * speedMult,
           kind: 'truck',
           color: '#d97706',
+          colorDark: '#92400e',
           nearMissed: false,
         });
         return;
       }
 
-      const colors = ['#38bdf8', '#a855f7', '#ec4899', '#22c55e', '#eab308'];
+      const pal = TRAFFIC_PALETTES[Math.floor(Math.random() * TRAFFIC_PALETTES.length)]!;
       obstacles.push({
         x,
         y: -60 - yOffset,
         w: 42,
-        h: 60,
+        h: 62,
         speed: (255 + Math.random() * 55) * speedMult,
         kind: 'car',
-        color: colors[Math.floor(Math.random() * colors.length)]!,
+        color: pal.light,
+        colorDark: pal.dark,
         nearMissed: false,
       });
     };
@@ -521,17 +737,20 @@ export const Game = () => {
 
     const triggerCrashBurst = (cx: number, cy: number) => {
       soundRef.current.playCrash();
-      shakeTimer = 0.25;
+      shakeTimer = 0.28;
       const sparkColors = ['#ff4500', '#facc15', '#fb923c', '#ffffff'];
-      for (let i = 0; i < 22; i++) {
-        const angle = (Math.PI * 2 * i) / 22 + Math.random() * 0.3;
-        const speed = 70 + Math.random() * 190;
+      for (let i = 0; i < 26; i++) {
+        const angle = (Math.PI * 2 * i) / 26 + Math.random() * 0.3;
+        const speed = 70 + Math.random() * 210;
+        const life = 0.45 + Math.random() * 0.25;
         particles.push({
           x: cx,
           y: cy,
           vx: Math.cos(angle) * speed,
           vy: Math.sin(angle) * speed,
-          life: 0.45 + Math.random() * 0.25,
+          life,
+          maxLife: life,
+          size: 4 + Math.random() * 2,
           color: sparkColors[i % sparkColors.length]!,
         });
       }
@@ -596,8 +815,8 @@ export const Game = () => {
       vx = Math.max(-maxSpeed, Math.min(maxSpeed, vx));
       playerX += vx * dt;
 
-      const minX = ROAD_LEFT + playerW / 2 + 4;
-      const maxX = ROAD_LEFT + ROAD_W - playerW / 2 - 4;
+      const minX = ROAD_LEFT + playerW / 2 + 5;
+      const maxX = ROAD_LEFT + ROAD_W - playerW / 2 - 5;
       if (playerX < minX) {
         playerX = minX;
         vx = 0;
@@ -606,10 +825,26 @@ export const Game = () => {
         vx = 0;
       }
 
-      if (Math.abs(vx) > (isIce ? 75 : 175)) {
-        skids.push({ x: playerX - 12, y: playerY + 24, alpha: 0.35 });
-        skids.push({ x: playerX + 12, y: playerY + 24, alpha: 0.35 });
+      // Drift skid marks + fiery orange/gold drift sparks
+      if (Math.abs(vx) > (isIce ? 65 : 135)) {
+        skids.push({ x: playerX - 13, y: playerY + 26, alpha: 0.42 });
+        skids.push({ x: playerX + 13, y: playerY + 26, alpha: 0.42 });
+
+        if (Math.random() < 0.75) {
+          const sparkDir = vx > 0 ? -1 : 1;
+          particles.push({
+            x: playerX + sparkDir * 12 + (Math.random() - 0.5) * 6,
+            y: playerY + 28,
+            vx: sparkDir * (35 + Math.random() * 65),
+            vy: 140 + Math.random() * 110,
+            life: 0.22 + Math.random() * 0.14,
+            maxLife: 0.36,
+            size: 2.5 + Math.random() * 2,
+            color: Math.random() < 0.5 ? '#fde047' : '#fb923c',
+          });
+        }
       }
+
       for (let i = skids.length - 1; i >= 0; i--) {
         const s = skids[i]!;
         s.y += 340 * speedMult * dt;
@@ -634,8 +869,8 @@ export const Game = () => {
 
         const dx = Math.abs(o.x - playerX);
         const dy = Math.abs(o.y - playerY);
-        const hitX = (o.w + playerW) * 0.45;
-        const hitY = (o.h + playerH) * 0.45;
+        const hitX = (o.w + playerW) * 0.43;
+        const hitY = (o.h + playerH) * 0.43;
 
         if (dx < hitX && dy < hitY) {
           triggerCrashBurst(playerX, playerY);
@@ -664,7 +899,7 @@ export const Game = () => {
           void telemetry
             .interaction({ action: 'near_miss', actionDetails: String(nearMisses) })
             .catch(() => {});
-          floats.push({ x: playerX, y: playerY - 36, text: 'NEAR MISS +150', alpha: 1 });
+          floats.push({ x: playerX, y: playerY - 38, text: 'NEAR MISS +150', alpha: 1 });
         }
 
         if (o.y > CANVAS_H + 120) {
@@ -707,37 +942,40 @@ export const Game = () => {
         ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
       }
 
-      ctx.fillStyle = isIce ? '#0f172a' : '#111318';
+      ctx.fillStyle = isIce ? '#080e1a' : '#090a12';
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-      ctx.fillStyle = isIce ? '#1e293b' : '#1f232b';
+      ctx.fillStyle = isIce ? '#152238' : '#141624';
       ctx.fillRect(ROAD_LEFT, 0, ROAD_W, CANVAS_H);
 
       // High-contrast speed lines during Speed Trap or high endless speeds
       if (isFast || speedMult > 1.35) {
-        ctx.strokeStyle = isFast ? 'rgba(254, 202, 202, 0.28)' : 'rgba(255, 255, 255, 0.16)';
+        ctx.strokeStyle = isFast ? 'rgba(254, 202, 202, 0.3)' : 'rgba(255, 255, 255, 0.18)';
         ctx.lineWidth = 2;
         for (let s = 0; s < 10; s++) {
           const sx = ROAD_LEFT + 10 + ((s * 31) % (ROAD_W - 20));
           const sy = (roadOffset * 4 + s * 61) % CANVAS_H;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx, sy + 36);
+          ctx.lineTo(sx, sy + 38);
           ctx.stroke();
         }
       }
 
       // Drift skid marks
       for (const s of skids) {
-        ctx.fillStyle = `rgba(10, 12, 16, ${Math.max(0, s.alpha)})`;
+        ctx.fillStyle = `rgba(5, 6, 12, ${Math.max(0, s.alpha)})`;
         ctx.fillRect(s.x - 3, s.y, 6, 12);
       }
 
-      ctx.fillStyle = isFast ? '#ef4444' : isIce ? '#38bdf8' : '#f97316';
-      ctx.fillRect(ROAD_LEFT - 4, 0, 4, CANVAS_H);
-      ctx.fillRect(ROAD_LEFT + ROAD_W, 0, 4, CANVAS_H);
+      // Glowing neon road borders
+      const railColor = isFast ? '#ef4444' : isIce ? '#38bdf8' : '#f97316';
+      const railCore = isFast ? '#fecaca' : isIce ? '#e0f2fe' : '#ffedd5';
+      drawNeonRail(ctx, ROAD_LEFT, railColor, railCore);
+      drawNeonRail(ctx, ROAD_LEFT + ROAD_W, railColor, railCore);
 
-      ctx.strokeStyle = isIce ? 'rgba(125,211,252,0.45)' : 'rgba(255,255,255,0.22)';
+      // Lane dashes
+      ctx.strokeStyle = isIce ? 'rgba(125, 211, 252, 0.45)' : 'rgba(255, 255, 255, 0.24)';
       ctx.lineWidth = 3;
       ctx.setLineDash([22, 22]);
       ctx.lineDashOffset = -roadOffset;
@@ -750,77 +988,45 @@ export const Game = () => {
       }
       ctx.setLineDash([]);
 
+      // Obstacles
       for (const o of obstacles) {
         if (o.kind === 'cone') {
-          ctx.fillStyle = '#f97316';
-          ctx.beginPath();
-          ctx.moveTo(o.x, o.y - 14);
-          ctx.lineTo(o.x - 14, o.y + 14);
-          ctx.lineTo(o.x + 14, o.y + 14);
-          ctx.closePath();
-          ctx.fill();
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(o.x - 7, o.y, 14, 4);
+          drawArcadeCone(ctx, o);
+        } else if (o.kind === 'truck') {
+          drawSemiTruck(ctx, o);
         } else {
-          ctx.fillStyle = 'rgba(0,0,0,0.35)';
-          drawRoundedRect(ctx, o.x - o.w / 2 + 2, o.y - o.h / 2 + 4, o.w, o.h, 7);
-          ctx.fill();
-
-          ctx.fillStyle = o.color;
-          drawRoundedRect(ctx, o.x - o.w / 2, o.y - o.h / 2, o.w, o.h, 7);
-          ctx.fill();
-
-          ctx.fillStyle = 'rgba(15,23,42,0.75)';
-          drawRoundedRect(ctx, o.x - o.w / 2 + 5, o.y + o.h / 2 - 19, o.w - 10, 10, 3);
-          ctx.fill();
-
-          ctx.fillStyle = '#ef4444';
-          ctx.fillRect(o.x - o.w / 2 + 4, o.y - o.h / 2 + 1, 8, 4);
-          ctx.fillRect(o.x + o.w / 2 - 12, o.y - o.h / 2 + 1, 8, 4);
+          drawTrafficCar(ctx, o);
         }
       }
 
-      // Player car
-      ctx.save();
-      ctx.translate(playerX, playerY);
-      ctx.rotate((vx / maxSpeed) * (isIce ? 0.28 : 0.14));
-
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      drawRoundedRect(ctx, -playerW / 2 + 2, -playerH / 2 + 4, playerW, playerH, 8);
-      ctx.fill();
-
-      ctx.fillStyle = '#ff4500';
-      drawRoundedRect(ctx, -playerW / 2, -playerH / 2, playerW, playerH, 8);
-      ctx.fill();
-
-      ctx.fillStyle = '#0f172a';
-      drawRoundedRect(ctx, -playerW / 2 + 5, -playerH / 2 + 13, playerW - 10, 14, 4);
-      ctx.fill();
-
-      ctx.fillStyle = '#fef08a';
-      ctx.fillRect(-playerW / 2 + 5, -playerH / 2 + 1, 7, 4);
-      ctx.fillRect(playerW / 2 - 12, -playerH / 2 + 1, 7, 4);
-      ctx.restore();
-
-      // Spark particles
+      // Glowing drift & crash spark particles
       for (const p of particles) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = 8;
         ctx.fillStyle = p.color;
-        ctx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size * 1.6);
+        ctx.restore();
       }
+
+      // Player drift car
+      const tilt = (vx / maxSpeed) * (isIce ? 0.3 : 0.16);
+      drawPlayerCar(ctx, playerX, playerY, playerW, playerH, tilt);
 
       // Midnight Fog overlay
       if (sector.hazard === 'fog') {
         const grad = ctx.createRadialGradient(
           playerX,
           playerY - 60,
-          48,
+          52,
           playerX,
           playerY - 60,
-          235
+          240
         );
-        grad.addColorStop(0, 'rgba(15,23,42,0)');
-        grad.addColorStop(0.65, 'rgba(15,23,42,0.72)');
-        grad.addColorStop(1, 'rgba(15,23,42,0.95)');
+        grad.addColorStop(0, 'rgba(9, 10, 18, 0)');
+        grad.addColorStop(0.65, 'rgba(9, 10, 18, 0.72)');
+        grad.addColorStop(1, 'rgba(9, 10, 18, 0.95)');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
       }
@@ -829,20 +1035,23 @@ export const Game = () => {
       if (bannerAlpha > 0) {
         ctx.save();
         ctx.globalAlpha = Math.min(1, bannerAlpha);
-        ctx.fillStyle = 'rgba(9, 11, 16, 0.82)';
-        ctx.fillRect(ROAD_LEFT, 86, ROAD_W, 34);
-        ctx.font = 'bold 14px monospace';
-        ctx.fillStyle = '#fb923c';
+        ctx.fillStyle = 'rgba(9, 10, 18, 0.86)';
+        ctx.fillRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
+        ctx.strokeStyle = railColor;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
+        ctx.font = 'italic 900 14px system-ui, sans-serif';
+        ctx.fillStyle = '#ffedd5';
         ctx.textAlign = 'center';
-        ctx.fillText(bannerText, CANVAS_W / 2, 108);
+        ctx.fillText(bannerText, CANVAS_W / 2, 107);
         ctx.restore();
       }
 
       // Floating Near-Miss text
-      ctx.font = 'bold 13px monospace';
+      ctx.font = 'italic 900 13px system-ui, sans-serif';
       ctx.textAlign = 'center';
       for (const f of floats) {
-        ctx.fillStyle = `rgba(250, 204, 21, ${Math.max(0, f.alpha)})`;
+        ctx.fillStyle = `rgba(253, 224, 71, ${Math.max(0, f.alpha)})`;
         ctx.fillText(f.text, f.x, f.y);
       }
 
@@ -885,7 +1094,9 @@ export const Game = () => {
     if (!summary || shareStatus === 'sharing' || shareStatus === 'shared') return;
     setShareStatus('sharing');
     const journeyId = telemetry.getActiveJourneyId?.() ?? '';
-    void telemetry.interaction({ action: 'share_score', actionDetails: summary.mode }).catch(() => {});
+    void telemetry
+      .interaction({ action: 'share_score', actionDetails: summary.mode })
+      .catch(() => {});
 
     try {
       const res = await fetch('/api/share', {
@@ -919,19 +1130,19 @@ export const Game = () => {
   };
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-screen bg-[#0a0c10] text-zinc-100 p-2 select-none">
-      {/* Compact Top HUD */}
-      <div className="w-full max-w-[360px] flex items-center justify-between text-xs font-mono mb-1.5 px-1">
-        <div>
-          <span className="text-zinc-400">SCORE </span>
-          <span className="text-white font-bold text-sm">{hud.score}</span>
+    <div className="flex flex-col items-center justify-center min-h-screen bg-[#07080f] text-zinc-100 p-2 select-none">
+      {/* Sleek Arcade Top HUD */}
+      <div className="w-full max-w-[360px] flex items-center justify-between text-xs font-mono mb-1.5 px-2 py-1.5 rounded-lg bg-[#111322]/90 border border-orange-500/20 shadow-[0_0_15px_rgba(249,115,22,0.08)]">
+        <div className="flex items-baseline gap-1">
+          <span className="text-[10px] text-zinc-400">PTS</span>
+          <span className="text-white font-black text-sm tracking-tight">{hud.score}</span>
         </div>
         <div className="text-center truncate px-2">
-          <span className="text-orange-400 font-bold">{hud.sectorLabel}</span>
-          {hud.addedBy && <span className="text-zinc-400 ml-1">u/{hud.addedBy}</span>}
+          <span className="text-orange-400 font-bold tracking-wide">{hud.sectorLabel}</span>
+          {hud.addedBy && <span className="text-zinc-400 ml-1 text-[10px]">u/{hud.addedBy}</span>}
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-zinc-400">
+          <span className="px-1.5 py-0.5 rounded bg-zinc-800/90 text-orange-300 font-bold text-[10px]">
             {mode === 'daily' ? `S${hud.sectorIndex + 1}/5` : '∞'}
           </span>
           <button
@@ -945,16 +1156,16 @@ export const Game = () => {
         </div>
       </div>
 
-      {/* Daily Progress Bar */}
-      <div className="w-full max-w-[360px] h-1.5 bg-zinc-800 rounded-full overflow-hidden mb-2">
+      {/* Glowing Daily Progress Bar */}
+      <div className="w-full max-w-[360px] h-1.5 bg-zinc-900 rounded-full overflow-hidden mb-2 border border-zinc-800">
         <div
-          className="h-full bg-orange-500 transition-all duration-100"
+          className="h-full bg-gradient-to-r from-orange-600 via-orange-400 to-yellow-300 shadow-[0_0_10px_rgba(249,115,22,0.8)] transition-all duration-100"
           style={{ width: `${hud.progressPct}%` }}
         />
       </div>
 
       {/* Canvas Container */}
-      <div className="relative w-full max-w-[360px] rounded-xl overflow-hidden border border-zinc-800 shadow-2xl">
+      <div className="relative w-full max-w-[360px] rounded-xl overflow-hidden border border-orange-500/35 shadow-[0_0_30px_rgba(249,115,22,0.16)]">
         <canvas
           ref={canvasRef}
           tabIndex={0}
@@ -982,7 +1193,7 @@ export const Game = () => {
           }}
         />
 
-        {/* Start-Line Launch Prompt */}
+        {/* Arcade Start-Line Launch Overlay */}
         {phase === 'ready' && (
           <div
             onClick={() => {
@@ -993,38 +1204,43 @@ export const Game = () => {
             }}
             className="absolute inset-0 flex flex-col items-center justify-center pb-24 cursor-pointer"
           >
-            <div className="px-4 py-2.5 rounded-xl bg-zinc-950/85 border border-orange-500/60 shadow-xl text-center">
+            <div className="text-4xl font-black italic tracking-tight text-white drop-shadow-[0_0_14px_rgba(249,115,22,0.95)] mb-4">
+              DAILY <span className="text-orange-400">DR1FT</span>
+            </div>
+            <div className="px-5 py-2.5 rounded-xl bg-[#090a12]/90 border border-orange-500/75 shadow-[0_0_24px_rgba(249,115,22,0.35)] text-center">
               <div className="text-sm font-black tracking-wider text-white">
                 CLICK ANYWHERE TO LAUNCH
               </div>
-              <div className="text-[11px] font-mono text-zinc-400 mt-0.5">
+              <div className="text-[11px] font-mono text-orange-200/80 mt-0.5">
                 ← / → or A / D • Hold Left / Right on mobile
               </div>
             </div>
           </div>
         )}
 
-        {/* End Screen Overlay */}
+        {/* Glassmorphic Arcade End Screen */}
         {phase === 'ended' && summary && (
-          <div className="absolute inset-0 bg-zinc-950/94 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center">
-            <div className="text-xs font-mono uppercase tracking-widest text-orange-400 mb-0.5">
-              {summary.survived ? 'CHECKERED FLAG!' : 'WRECKED'}
+          <div className="absolute inset-0 bg-[#07080f]/92 backdrop-blur-md flex flex-col items-center justify-center p-4 text-center">
+            <div className="text-xs font-mono font-bold uppercase tracking-widest text-orange-400 mb-0.5">
+              {summary.survived ? '🏁 CHECKERED FLAG!' : '💥 WRECKED'}
             </div>
-            <h2 className="text-3xl font-black text-white mb-0.5">{summary.score} PTS</h2>
-            <div className="text-base tracking-widest mb-2.5">{summary.sectorIcons}</div>
+            <h2 className="text-4xl font-black italic text-white drop-shadow-[0_0_12px_rgba(249,115,22,0.5)] mb-0.5">
+              {summary.score} <span className="text-lg text-orange-400 not-italic">PTS</span>
+            </h2>
+            <div className="text-base tracking-widest mb-3">{summary.sectorIcons}</div>
 
             <div className="grid grid-cols-3 gap-2 w-full mb-3 text-xs font-mono">
-              <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-1.5">
+              <div className="bg-[#121424]/90 border border-zinc-800 rounded-lg p-1.5">
                 <div className="text-zinc-400 text-[10px]">SECTORS</div>
                 <div className="text-white font-bold text-sm">
                   {summary.mode === 'daily' ? `${summary.sectorsCleared}/5` : summary.sectorsCleared}
                 </div>
               </div>
-              <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-1.5">
+              <div className="bg-[#121424]/90 border border-zinc-800 rounded-lg p-1.5">
                 <div className="text-zinc-400 text-[10px]">NEAR MISS</div>
                 <div className="text-yellow-400 font-bold text-sm">{summary.nearMisses}</div>
               </div>
-              <div className="bg-zinc-900 border border-zinc-800 rounded-lg p-1.5">
+              <div className="bg-[#121424]/90 border border-zinc-800 rounded-lg p-1.5">
                 <div className="text-zinc-400 text-[10px]">STREAK</div>
                 <div className="text-orange-400 font-bold text-sm">
                   🔥 {dailyState?.userStreak ?? 1}d
@@ -1034,10 +1250,10 @@ export const Game = () => {
 
             {/* Live Daily Top-5 Leaderboard */}
             {leaderboard.length > 0 && (
-              <div className="w-full bg-zinc-900/90 border border-zinc-800 rounded-lg p-2 mb-3 text-left font-mono text-[11px]">
-                <div className="flex items-center justify-between text-zinc-400 mb-1">
-                  <span>TODAY&apos;S TOP DRIVERS</span>
-                  {userRank && <span className="text-orange-400">YOU #{userRank}</span>}
+              <div className="w-full bg-[#121424]/90 border border-orange-500/20 rounded-lg p-2.5 mb-3 text-left font-mono text-[11px]">
+                <div className="flex items-center justify-between text-zinc-400 mb-1.5">
+                  <span className="font-bold text-zinc-300">TODAY'S TOP DRIVERS</span>
+                  {userRank && <span className="text-orange-400 font-bold">YOU #{userRank}</span>}
                 </div>
                 {leaderboard.slice(0, 5).map((entry, idx) => (
                   <div
@@ -1045,7 +1261,9 @@ export const Game = () => {
                     className="flex items-center justify-between py-0.5 text-zinc-200"
                   >
                     <span className="truncate">
-                      <span className="text-zinc-500 mr-1.5">{idx + 1}.</span>
+                      <span className="mr-1.5">
+                        {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `${idx + 1}.`}
+                      </span>
                       u/{entry.username}
                     </span>
                     <span className="font-bold text-white ml-2">{entry.score}</span>
@@ -1059,7 +1277,7 @@ export const Game = () => {
                 <button
                   onClick={handleShareScore}
                   disabled={shareStatus === 'sharing' || shareStatus === 'shared'}
-                  className="w-full py-2.5 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:bg-emerald-700 text-white font-bold text-sm cursor-pointer transition-colors"
+                  className="w-full py-2.5 rounded-lg bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 disabled:from-emerald-700 disabled:to-emerald-600 text-white font-black tracking-wide text-sm cursor-pointer shadow-[0_0_16px_rgba(249,115,22,0.35)] transition-all"
                 >
                   {shareStatus === 'shared'
                     ? '✓ Posted to Score Thread!'
@@ -1074,13 +1292,13 @@ export const Game = () => {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   onClick={() => startRun('daily')}
-                  className="py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white font-semibold text-xs cursor-pointer"
+                  className="py-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-white font-semibold text-xs cursor-pointer border border-zinc-700"
                 >
                   Retry Daily
                 </button>
                 <button
                   onClick={() => startRun('endless')}
-                  className="py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer"
+                  className="py-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-orange-300 font-semibold text-xs cursor-pointer border border-zinc-700"
                 >
                   Endless Mode ∞
                 </button>
@@ -1089,7 +1307,7 @@ export const Game = () => {
               <button
                 onClick={handleSubscribe}
                 disabled={subStatus === 'done'}
-                className="w-full py-2 rounded-lg border border-zinc-700 hover:border-zinc-500 text-zinc-300 text-xs cursor-pointer"
+                className="w-full py-2 rounded-lg border border-zinc-700 hover:border-orange-500/50 text-zinc-300 text-xs cursor-pointer"
               >
                 {subStatus === 'done'
                   ? '✓ Subscribed for Daily Runs'
