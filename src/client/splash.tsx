@@ -60,10 +60,21 @@ export const Splash = () => {
           DAILY <span className="text-orange-500">DR1FT</span>
         </h1>
         <p className="text-xs sm:text-sm text-zinc-400 mt-1.5 max-w-xs">
-          Weave through 5 daily sectors. Comment{' '}
-          <span className="font-mono text-zinc-200">!trucks !fog !ice !cones !fast</span> to mutate
-          today's road.
+          Sector 1 is today's shared road. Comment{' '}
+          <span className="font-mono text-zinc-200">!trucks !fog !ice !cones !fast</span> to rewrite
+          the last three sectors for everyone.
         </p>
+        {state?.sectors?.[1] && (
+          <div className="mt-3 text-[11px] font-mono uppercase tracking-wider text-orange-300">
+            Today's road · {HAZARD_META[state.sectors[1].hazard].icon} {state.sectors[1].label}
+          </div>
+        )}
+        {state?.topDriver && (
+          <div className="mt-1 text-xs font-mono text-zinc-300">
+            Top driver: <span className="text-white">u/{state.topDriver.username}</span>{' '}
+            {state.topDriver.score}
+          </div>
+        )}
 
         {/* Live Sector Strip */}
         <div className="flex flex-wrap justify-center gap-1.5 mt-4 max-w-md">

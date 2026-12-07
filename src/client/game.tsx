@@ -636,6 +636,7 @@ export const Game = () => {
     let hudTimer = 0;
     let lastSectorIndex = -1;
     let bannerText = '';
+    let bannerCredit = '';
     let bannerAlpha = 0;
     let shakeTimer = 0;
 
@@ -789,6 +790,7 @@ export const Game = () => {
         }
         lastSectorIndex = rawIndex;
         bannerText = `${HAZARD_ICON[sector.hazard]} ${sector.label.toUpperCase()}`;
+        bannerCredit = sector.addedBy ? `u/${sector.addedBy}` : '';
         bannerAlpha = 1.4;
       }
       if (bannerAlpha > 0) {
@@ -858,7 +860,8 @@ export const Game = () => {
       spawnTimer -= dt;
       if (spawnTimer <= 0) {
         spawnWave(sector.hazard, speedMult, rawIndex);
-        const sectorBase = Math.max(0.62, 1.05 - Math.min(rawIndex, 4) * 0.11);
+        const sectorBase =
+          rawIndex === 0 ? 1.35 : Math.max(0.62, 1.05 - Math.min(rawIndex, 4) * 0.11);
         const hazardAdj = sector.hazard === 'cones' ? -0.06 : isFast ? -0.04 : 0;
         spawnTimer = Math.max(0.42, (sectorBase + hazardAdj) / Math.sqrt(speedMult));
       }
@@ -1035,15 +1038,21 @@ export const Game = () => {
       if (bannerAlpha > 0) {
         ctx.save();
         ctx.globalAlpha = Math.min(1, bannerAlpha);
+        const boxH = bannerCredit ? 46 : 36;
         ctx.fillStyle = 'rgba(9, 10, 18, 0.86)';
-        ctx.fillRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
+        ctx.fillRect(ROAD_LEFT + 6, 78, ROAD_W - 12, boxH);
         ctx.strokeStyle = railColor;
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
-        ctx.font = 'italic 900 14px system-ui, sans-serif';
+        ctx.strokeRect(ROAD_LEFT + 6, 78, ROAD_W - 12, boxH);
+        ctx.font = 'italic 900 13px system-ui, sans-serif';
         ctx.fillStyle = '#ffedd5';
         ctx.textAlign = 'center';
-        ctx.fillText(bannerText, CANVAS_W / 2, 107);
+        ctx.fillText(bannerText, CANVAS_W / 2, bannerCredit ? 98 : 101);
+        if (bannerCredit) {
+          ctx.font = '11px ui-monospace, monospace';
+          ctx.fillStyle = '#fdba74';
+          ctx.fillText(bannerCredit, CANVAS_W / 2, 114);
+        }
         ctx.restore();
       }
 

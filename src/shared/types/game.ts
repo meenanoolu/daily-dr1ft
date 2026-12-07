@@ -7,6 +7,11 @@ export interface SectorConfig {
   addedBy?: string; // Reddit username who injected this sector via comment
 }
 
+export interface TopDriver {
+  username: string;
+  score: number;
+}
+
 export interface DailyStateResponse {
   dateKey: string;
   postId: string;
@@ -17,6 +22,7 @@ export interface DailyStateResponse {
   bestEndlessScore: number;
   hasCompletedToday: boolean;
   communityRuns: number;
+  topDriver: TopDriver | null;
 }
 
 export interface CompleteRunRequest {

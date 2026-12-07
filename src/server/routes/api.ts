@@ -36,6 +36,27 @@ function getYesterdayDateKey(): string {
   return getUtcDateKey(d);
 }
 
+function applyDateFeature(sectors: SectorConfig[], dateKey: string): SectorConfig[] {
+  const features: Array<{ hazard: HazardType; label: string }> = [
+    { hazard: 'trucks', label: 'Big Rig Convoy' },
+    { hazard: 'fog', label: 'Midnight Fog' },
+    { hazard: 'fast', label: 'Speed Trap' },
+    { hazard: 'cones', label: 'Roadwork Chicane' },
+    { hazard: 'ice', label: 'Black Ice Drift' },
+  ];
+  let hash = 2166136261;
+  for (let i = 0; i < dateKey.length; i++) {
+    hash ^= dateKey.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const feature = features[(hash >>> 0) % features.length]!;
+  const next = sectors.map((sector) => ({ ...sector }));
+  const sector = next[1];
+  if (!sector || sector.addedBy) return next;
+  next[1] = { ...sector, hazard: feature.hazard, label: feature.label };
+  return next;
+}
+
 async function loadDailySectors(postId: string, dateKey: string): Promise<SectorConfig[]> {
   let sectors: SectorConfig[] | null = null;
   const raw = await redis.get(`post:${postId}:sectors:${dateKey}`);
@@ -53,7 +74,7 @@ async function loadDailySectors(postId: string, dateKey: string): Promise<Sector
     sectors = DEFAULT_SECTORS.map((s) => ({ ...s }));
     await redis.set(`post:${postId}:sectors:${dateKey}`, JSON.stringify(sectors));
   }
-  return applyCommunityMutations(postId, sectors);
+  return applyCommunityMutations(postId, applyDateFeature(sectors, dateKey));
 }
 
 type StoredMutation = {
@@ -118,14 +139,17 @@ api.get('/state', async (c) => {
       bestEndlessRaw,
       completedRaw,
       communityRunsRaw,
+      lbRaw,
     ] = await Promise.all([
       redis.get(`user:${username}:streak`),
       redis.get(`user:${username}:bestDaily:${dateKey}`),
       redis.get(`user:${username}:bestEndless`),
       redis.get(`user:${username}:completed:${dateKey}`),
       redis.get(`post:${postId}:communityRuns:${dateKey}`),
+      redis.zRange(`post:${postId}:lb:${dateKey}`, 0, 49, { by: 'rank' }),
     ]);
 
+    const leader = [...lbRaw].reverse()[0];
     const response: DailyStateResponse = {
       postId,
       username,
@@ -136,6 +160,9 @@ api.get('/state', async (c) => {
       bestEndlessScore: bestEndlessRaw !== null ? Number(bestEndlessRaw) || 0 : 0,
       hasCompletedToday: completedRaw === 'true',
       communityRuns: communityRunsRaw ? Number(communityRunsRaw) || 0 : 0,
+      topDriver: leader
+        ? { username: leader.member, score: Number(leader.score) || 0 }
+        : null,
     };
 
     return c.json(response);
