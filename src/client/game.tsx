@@ -673,7 +673,7 @@ export const Game = () => {
         const divider = lane === 0 ? 1 : 2;
         x = ROAD_LEFT + divider * LANE_W;
       } else {
-        x += (Math.random() - 0.5) * 26;
+        x += (Math.random() - 0.5) * 10;
       }
 
       const roll = Math.random();
@@ -723,17 +723,17 @@ export const Game = () => {
     };
 
     const spawnWave = (hazard: HazardType, speedMult: number, sectorIdx: number) => {
-      const primaryLane = Math.floor(Math.random() * LANE_COUNT);
-      const straddleChance = sectorIdx === 0 ? 0 : Math.min(0.22, sectorIdx * 0.06);
-      const doubleChance = sectorIdx === 0 ? 0 : Math.min(0.35, sectorIdx * 0.1);
-
-      const straddle = Math.random() < straddleChance;
-      spawnSingle(primaryLane, hazard, speedMult, 0, straddle);
-
-      if (!straddle && Math.random() < doubleChance) {
-        const otherLane = (primaryLane + 1 + Math.floor(Math.random() * 2)) % LANE_COUNT;
-        spawnSingle(otherLane, hazard, speedMult, 60 + Math.random() * 50, false);
-      }
+      const formations = sectorIdx === 0 ? [[0], [1], [2]] : [[0], [1], [2], [0, 2], [0, 1], [1, 2]];
+      const laneCenter = (lane: number) => ROAD_LEFT + lane * LANE_W + LANE_W / 2;
+      const openLane = (lanes: number[]) => [0, 1, 2].find((lane) => !lanes.includes(lane)) ?? 1;
+      const gapIsOpen = (lane: number) =>
+        !obstacles.some((o) => Math.abs(o.x - laneCenter(lane)) < LANE_W * 0.42 && o.y < 170);
+      const usable = formations.filter((lanes) => gapIsOpen(openLane(lanes)));
+      const pool = usable.length > 0 ? usable : formations;
+      const lanes = pool[Math.floor(Math.random() * pool.length)]!;
+      lanes.forEach((lane, i) => {
+        spawnSingle(lane, hazard, speedMult, i * 72, false);
+      });
     };
 
     const triggerCrashBurst = (cx: number, cy: number) => {
