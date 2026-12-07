@@ -69,21 +69,22 @@ async function applyCommunityMutations(
   const raw = await redis.get(`post:${postId}:mutations`);
   if (!raw) return sectors;
 
-  let mutations: StoredMutation[] = [];
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return sectors;
-    mutations = parsed.filter(
-      (item): item is StoredMutation =>
-        !!item &&
-        typeof item === 'object' &&
-        typeof (item as StoredMutation).hazard === 'string' &&
-        typeof (item as StoredMutation).label === 'string' &&
-        (item as StoredMutation).hazard in HAZARD_LABELS
-    );
+    parsed = JSON.parse(raw);
   } catch {
     return sectors;
   }
+  if (!Array.isArray(parsed)) return sectors;
+
+  const mutations = parsed.filter(
+    (item): item is StoredMutation =>
+      !!item &&
+      typeof item === 'object' &&
+      typeof (item as StoredMutation).hazard === 'string' &&
+      typeof (item as StoredMutation).label === 'string' &&
+      (item as StoredMutation).hazard in HAZARD_LABELS
+  );
 
   const next = sectors.map((sector) => ({ ...sector }));
   // Newest first. Overlay onto sectors 2, 3, and 4.
