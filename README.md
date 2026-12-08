@@ -27,7 +27,7 @@ The app replies to each command (`🚧 u/name added Roadwork Chicane to Sector 3
 * **Same road for everyone.** Traffic is generated from a seeded PRNG (`dateKey` + the road's hazard signature) on a fixed 60 Hz simulation, so every player drives identical traffic and scores are comparable. Changing the road with a comment changes the seed.
 * **Weekday rules.** `Easy Monday` / `Easy Tuesday` (slower traffic), `Daily Heat` (standard), `Golden Friday` (scores ×1.5), `Sunday Grand` (faster traffic). They change both speed and scoring in game.
 * **Streaks and a daily leaderboard.** A Redis sorted set holds today's top drivers and your rank. Your streak grows each UTC day you play.
-* **Practice mode.** Older posts stay playable with a `PRACTICE` badge. They never touch streaks or the leaderboard.
+* **Practice mode.** Older posts stay playable with a `PRACTICE` badge. They never touch streaks or the leaderboard. The newest post in the subreddit is always the live daily.
 * **Share to the thread.** One button posts a run card under a single pinned score comment, so the post stays clean.
 * **Endless Mode ∞** (random seed, personal best only) for after you've nailed the daily.
 

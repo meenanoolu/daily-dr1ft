@@ -424,9 +424,18 @@ api.post('/subscribe', async (c) => {
   try {
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
     const postId = context.postId ?? 'dev-post';
+    // Real subreddit subscription. Falls back to the Redis flag if the user
+    // declines the prompt or the app is not yet approved to act as the user.
+    let subscribed = false;
+    try {
+      await reddit.subscribeToCurrentSubreddit();
+      subscribed = true;
+    } catch (error) {
+      console.error('subscribeToCurrentSubreddit failed:', error);
+    }
     await redis.hSet('subscribers:daily', { [username]: 'true' });
     await redis.set(`user:${username}:subscribedPost:${postId}`, 'true');
-    return c.json({ ok: true });
+    return c.json({ ok: true, subscribed });
   } catch (error) {
     console.error('POST /api/subscribe error:', error);
     return c.json({ error: 'Failed to subscribe' }, 500);
