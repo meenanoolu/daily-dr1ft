@@ -7,64 +7,70 @@ import type {
   SectorConfig,
 } from '../../shared/types/game';
 import { getDailyRule } from '../../shared/dailyRule';
+import { HAZARD_ICON, HAZARD_LABEL, isHazardType } from '../../shared/hazards';
+import { dedupeSectors } from '../../shared/sectors';
+import { hashString } from '../../shared/rng';
+import { SECTOR_COUNT, getMaxScore } from '../../shared/scoring';
 
 export const api = new Hono();
 
-const DEFAULT_SECTORS: SectorConfig[] = [
-  { index: 0, hazard: 'normal', label: 'Open Highway' },
-  { index: 1, hazard: 'cones', label: 'Roadwork Chicane' },
-  { index: 2, hazard: 'fast', label: 'Speed Trap' },
-  { index: 3, hazard: 'fog', label: 'Midnight Fog' },
-  { index: 4, hazard: 'fast', label: 'Final Stretch' },
-];
+const MAX_SHARES_PER_POST = 3;
 
-const HAZARD_LABELS: Record<HazardType, string> = {
-  normal: 'Open Highway',
-  trucks: 'Big Rig Convoy',
-  fog: 'Midnight Fog',
-  fast: 'Speed Trap',
-  cones: 'Roadwork Chicane',
-  ice: 'Black Ice Drift',
-};
+const DEFAULT_SECTORS: SectorConfig[] = [
+  { index: 0, hazard: 'normal', label: HAZARD_LABEL.normal },
+  { index: 1, hazard: 'cones', label: HAZARD_LABEL.cones },
+  { index: 2, hazard: 'fast', label: HAZARD_LABEL.fast },
+  { index: 3, hazard: 'fog', label: HAZARD_LABEL.fog },
+  { index: 4, hazard: 'fast', label: HAZARD_LABEL.fast },
+];
 
 function getUtcDateKey(date = new Date()): string {
   return date.toISOString().slice(0, 10);
 }
 
-function getYesterdayDateKey(): string {
-  const d = new Date();
-  d.setUTCDate(d.getUTCDate() - 1);
+/** Date key shifted by whole days (UTC). */
+function shiftDateKey(dateKey: string, days: number): string {
+  const d = new Date(`${dateKey}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
   return getUtcDateKey(d);
 }
 
-function applyDateFeature(sectors: SectorConfig[], dateKey: string): SectorConfig[] {
-  const features: Array<{ hazard: HazardType; label: string }> = [
-    { hazard: 'trucks', label: 'Big Rig Convoy' },
-    { hazard: 'fog', label: 'Midnight Fog' },
-    { hazard: 'fast', label: 'Speed Trap' },
-    { hazard: 'cones', label: 'Roadwork Chicane' },
-    { hazard: 'ice', label: 'Black Ice Drift' },
-  ];
-  let hash = 2166136261;
-  for (let i = 0; i < dateKey.length; i++) {
-    hash ^= dateKey.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const feature = features[(hash >>> 0) % features.length]!;
+/** The day a post belongs to. Falls back to today for posts created before the key existed. */
+async function getPostDateKey(postId: string): Promise<string> {
+  const stored = await redis.get(`post:${postId}:dateKey`);
+  if (stored) return stored;
+  const today = getUtcDateKey();
+  await redis.set(`post:${postId}:dateKey`, today);
+  return today;
+}
+
+function toCount(value: unknown): number {
+  return Math.max(0, Math.round(Number(value) || 0));
+}
+
+function applyDateFeature(
+  sectors: SectorConfig[],
+  dateKey: string
+): SectorConfig[] {
+  const features: HazardType[] = ['trucks', 'fog', 'fast', 'cones', 'ice'];
+  const feature = features[hashString(dateKey) % features.length]!;
   const next = sectors.map((sector) => ({ ...sector }));
   const sector = next[1];
   if (!sector || sector.addedBy) return next;
-  next[1] = { ...sector, hazard: feature.hazard, label: feature.label };
+  next[1] = { ...sector, hazard: feature, label: HAZARD_LABEL[feature] };
   return next;
 }
 
-async function loadDailySectors(postId: string, dateKey: string): Promise<SectorConfig[]> {
+async function loadDailySectors(
+  postId: string,
+  dateKey: string
+): Promise<SectorConfig[]> {
   let sectors: SectorConfig[] | null = null;
   const raw = await redis.get(`post:${postId}:sectors:${dateKey}`);
   if (raw) {
     try {
       const parsed = JSON.parse(raw) as SectorConfig[];
-      if (Array.isArray(parsed) && parsed.length === 5) {
+      if (Array.isArray(parsed) && parsed.length === SECTOR_COUNT) {
         sectors = parsed;
       }
     } catch {
@@ -73,9 +79,16 @@ async function loadDailySectors(postId: string, dateKey: string): Promise<Sector
   }
   if (!sectors) {
     sectors = DEFAULT_SECTORS.map((s) => ({ ...s }));
-    await redis.set(`post:${postId}:sectors:${dateKey}`, JSON.stringify(sectors));
+    await redis.set(
+      `post:${postId}:sectors:${dateKey}`,
+      JSON.stringify(sectors)
+    );
   }
-  return applyCommunityMutations(postId, applyDateFeature(sectors, dateKey));
+  const mutated = await applyCommunityMutations(
+    postId,
+    applyDateFeature(sectors, dateKey)
+  );
+  return dedupeSectors(mutated);
 }
 
 type StoredMutation = {
@@ -103,9 +116,7 @@ async function applyCommunityMutations(
     (item): item is StoredMutation =>
       !!item &&
       typeof item === 'object' &&
-      typeof (item as StoredMutation).hazard === 'string' &&
-      typeof (item as StoredMutation).label === 'string' &&
-      (item as StoredMutation).hazard in HAZARD_LABELS
+      isHazardType((item as StoredMutation).hazard)
   );
 
   const next = sectors.map((sector) => ({ ...sector }));
@@ -117,20 +128,44 @@ async function applyCommunityMutations(
     next[idx] = {
       ...current,
       hazard: mutation.hazard,
-      label: mutation.label,
+      label: HAZARD_LABEL[mutation.hazard],
       addedBy: mutation.addedBy,
     };
   });
   return next;
 }
 
+type Standing = {
+  top: Array<{ username: string; score: number }>;
+  rank: number | null;
+};
+
+/** Top 5 drivers (highest score first) and the caller's true rank. */
+async function readStanding(
+  postId: string,
+  dateKey: string,
+  username: string
+): Promise<Standing> {
+  const lbKey = `post:${postId}:lb:${dateKey}`;
+  const [entries, ascendingRank, total] = await Promise.all([
+    redis.zRange(lbKey, 0, 4, { by: 'rank', reverse: true }),
+    redis.zRank(lbKey, username),
+    redis.zCard(lbKey),
+  ]);
+  return {
+    top: entries.map((item) => ({
+      username: item.member,
+      score: Number(item.score) || 0,
+    })),
+    rank: ascendingRank === undefined ? null : total - ascendingRank,
+  };
+}
+
 api.get('/state', async (c) => {
   try {
     const postId = context.postId ?? 'dev-post';
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
-    const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
-
-    await redis.set(`post:${postId}:dateKey`, dateKey);
+    const dateKey = await getPostDateKey(postId);
 
     const sectors = await loadDailySectors(postId, dateKey);
 
@@ -140,29 +175,31 @@ api.get('/state', async (c) => {
       bestEndlessRaw,
       completedRaw,
       communityRunsRaw,
-      lbRaw,
+      standing,
     ] = await Promise.all([
       redis.get(`user:${username}:streak`),
       redis.get(`user:${username}:bestDaily:${dateKey}`),
       redis.get(`user:${username}:bestEndless`),
       redis.get(`user:${username}:completed:${dateKey}`),
       redis.get(`post:${postId}:communityRuns:${dateKey}`),
-      redis.zRange(`post:${postId}:lb:${dateKey}`, 0, 49, { by: 'rank' }),
+      readStanding(postId, dateKey, username),
     ]);
 
-    const leader = [...lbRaw].reverse()[0];
+    const leader = standing.top[0];
     const response: DailyStateResponse = {
       postId,
       username,
       dateKey,
+      isPractice: dateKey !== getUtcDateKey(),
       sectors,
       userStreak: streakRaw ? Number(streakRaw) || 0 : 0,
       bestDailyScore: bestDailyRaw !== null ? Number(bestDailyRaw) || 0 : null,
-      bestEndlessScore: bestEndlessRaw !== null ? Number(bestEndlessRaw) || 0 : 0,
+      bestEndlessScore:
+        bestEndlessRaw !== null ? Number(bestEndlessRaw) || 0 : 0,
       hasCompletedToday: completedRaw === 'true',
       communityRuns: communityRunsRaw ? Number(communityRunsRaw) || 0 : 0,
       topDriver: leader
-        ? { username: leader.member, score: Number(leader.score) || 0 }
+        ? { username: leader.username, score: leader.score }
         : null,
     };
 
@@ -177,7 +214,8 @@ api.post('/complete', async (c) => {
   try {
     const postId = context.postId ?? 'dev-post';
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
-    const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
+    const dateKey = await getPostDateKey(postId);
+    const isPractice = dateKey !== getUtcDateKey();
     const journeyId = c.req.header('x-devvit-journey-id') ?? '';
 
     const body = (await c.req.json()) as {
@@ -186,32 +224,61 @@ api.post('/complete', async (c) => {
       sectorsCleared?: number;
       nearMisses?: number;
       survived?: boolean;
+      elapsedSec?: number;
     };
 
     const mode = body.mode === 'endless' ? 'endless' : 'daily';
-    const score = Math.max(0, Math.round(Number(body.score) || 0));
-    const sectorsCleared = Math.max(0, Math.round(Number(body.sectorsCleared) || 0));
+    const score = toCount(body.score);
+    const sectorsCleared = Math.min(SECTOR_COUNT, toCount(body.sectorsCleared));
+    const nearMisses = toCount(body.nearMisses);
+
+    // Reject forged scores. Uses the post's own day so Golden Friday's multiplier applies.
+    const maxScore = getMaxScore({
+      mode,
+      nearMisses,
+      scoreMult: getDailyRule(dateKey).scoreMult,
+      elapsedSec: Number(body.elapsedSec) || 0,
+    });
+    if (score > maxScore) {
+      return c.json({ error: 'Score out of range' }, 400);
+    }
+
+    const prevBestDailyRaw = await redis.get(
+      `user:${username}:bestDaily:${dateKey}`
+    );
+    const prevBestEndlessRaw = await redis.get(`user:${username}:bestEndless`);
+    let bestDailyScore =
+      prevBestDailyRaw !== null ? Number(prevBestDailyRaw) || 0 : null;
+    let bestEndlessScore =
+      prevBestEndlessRaw !== null ? Number(prevBestEndlessRaw) || 0 : 0;
+    let userStreak =
+      Number((await redis.get(`user:${username}:streak`)) ?? '0') || 0;
 
     const communityRunsKey = `post:${postId}:communityRuns:${dateKey}`;
-    const currentCommunityRuns = Number((await redis.get(communityRunsKey)) ?? '0') || 0;
-    const nextCommunityRuns = currentCommunityRuns + 1;
-    await redis.set(communityRunsKey, String(nextCommunityRuns));
+    let communityRuns = Number((await redis.get(communityRunsKey)) ?? '0') || 0;
 
-    const prevBestDailyRaw = await redis.get(`user:${username}:bestDaily:${dateKey}`);
-    const prevBestEndlessRaw = await redis.get(`user:${username}:bestEndless`);
-    let bestDailyScore = prevBestDailyRaw !== null ? Number(prevBestDailyRaw) || 0 : null;
-    let bestEndlessScore = prevBestEndlessRaw !== null ? Number(prevBestEndlessRaw) || 0 : 0;
+    if (mode === 'endless') {
+      bestEndlessScore = Math.max(bestEndlessScore, score);
+      await redis.set(`user:${username}:bestEndless`, String(bestEndlessScore));
+    } else if (!isPractice) {
+      // Only today's post counts toward the leaderboard, streak and run count.
+      communityRuns += 1;
+      await redis.set(communityRunsKey, String(communityRuns));
 
-    let userStreak = Number((await redis.get(`user:${username}:streak`)) ?? '0') || 0;
+      bestDailyScore =
+        bestDailyScore === null ? score : Math.max(bestDailyScore, score);
+      await redis.set(
+        `user:${username}:bestDaily:${dateKey}`,
+        String(bestDailyScore)
+      );
 
-    if (mode === 'daily') {
-      bestDailyScore = bestDailyScore === null ? score : Math.max(bestDailyScore, score);
-      await redis.set(`user:${username}:bestDaily:${dateKey}`, String(bestDailyScore));
-
-      const alreadyCompleted = (await redis.get(`user:${username}:completed:${dateKey}`)) === 'true';
+      const alreadyCompleted =
+        (await redis.get(`user:${username}:completed:${dateKey}`)) === 'true';
       if (!alreadyCompleted) {
-        const lastPlayedDate = await redis.get(`user:${username}:lastPlayedDate`);
-        if (lastPlayedDate === getYesterdayDateKey()) {
+        const lastPlayedDate = await redis.get(
+          `user:${username}:lastPlayedDate`
+        );
+        if (lastPlayedDate === shiftDateKey(dateKey, -1)) {
           userStreak += 1;
         } else if (lastPlayedDate !== dateKey) {
           userStreak = 1;
@@ -221,11 +288,10 @@ api.post('/complete', async (c) => {
         await redis.set(`user:${username}:completed:${dateKey}`, 'true');
       }
 
-      const lbKey = `post:${postId}:lb:${dateKey}`;
-      await redis.zAdd(lbKey, { score: bestDailyScore, member: username });
-    } else {
-      bestEndlessScore = Math.max(bestEndlessScore, score);
-      await redis.set(`user:${username}:bestEndless`, String(bestEndlessScore));
+      await redis.zAdd(`post:${postId}:lb:${dateKey}`, {
+        score: bestDailyScore,
+        member: username,
+      });
     }
 
     // Non-blocking Devvit Journeys completion telemetry
@@ -233,7 +299,10 @@ api.post('/complete', async (c) => {
       try {
         await telemetry.endJourney({
           journeyId,
-          complete: mode === 'daily' ? Boolean(body.survived) || sectorsCleared >= 5 : true,
+          complete:
+            mode === 'daily'
+              ? Boolean(body.survived) || sectorsCleared >= SECTOR_COUNT
+              : true,
           game: {
             win: mode === 'daily' ? Boolean(body.survived) : score >= 1000,
             score,
@@ -246,11 +315,12 @@ api.post('/complete', async (c) => {
 
     return c.json({
       ok: true,
+      isPractice,
       userStreak,
       bestDailyScore,
       bestEndlessScore,
-      communityRuns: nextCommunityRuns,
-      hasCompletedToday: mode === 'daily' ? true : undefined,
+      communityRuns,
+      hasCompletedToday: mode === 'daily' && !isPractice ? true : undefined,
       journeyId: journeyId || undefined,
     });
   } catch (error) {
@@ -263,20 +333,8 @@ api.get('/leaderboard', async (c) => {
   try {
     const postId = context.postId ?? 'dev-post';
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
-    const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
-    const lbKey = `post:${postId}:lb:${dateKey}`;
-
-    const rawEntries = await redis.zRange(lbKey, 0, 49, { by: 'rank' });
-    const sorted = [...rawEntries].reverse();
-    const top = sorted.slice(0, 5).map((item) => ({
-      username: item.member,
-      score: item.score,
-    }));
-
-    const foundIdx = sorted.findIndex((item) => item.member === username);
-    const rank = foundIdx >= 0 ? foundIdx + 1 : null;
-
-    return c.json({ top, rank });
+    const dateKey = await getPostDateKey(postId);
+    return c.json(await readStanding(postId, dateKey, username));
   } catch (error) {
     console.error('GET /api/leaderboard error:', error);
     return c.json({ top: [], rank: null });
@@ -291,14 +349,38 @@ api.post('/share', async (c) => {
     }
 
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
-    const dateKey = (await redis.get(`post:${postId}:dateKey`)) ?? getUtcDateKey();
+    const dateKey = await getPostDateKey(postId);
+    if (dateKey !== getUtcDateKey()) {
+      return c.json({ error: 'Practice runs cannot be shared' }, 400);
+    }
 
     const body = (await c.req.json()) as {
       score?: number;
       sectorsCleared?: number;
       nearMisses?: number;
-      sectorIcons?: string;
     };
+    const score = toCount(body.score);
+    const sectorsCleared = Math.min(SECTOR_COUNT, toCount(body.sectorsCleared));
+    const nearMisses = toCount(body.nearMisses);
+
+    const rule = getDailyRule(dateKey);
+    const maxScore = getMaxScore({
+      mode: 'daily',
+      nearMisses,
+      scoreMult: rule.scoreMult,
+    });
+    if (score > maxScore) {
+      return c.json({ error: 'Score out of range' }, 400);
+    }
+
+    // Keep the thread clean: a few score cards per player per post.
+    const shareCount = await redis.incrBy(
+      `post:${postId}:shares:${username}`,
+      1
+    );
+    if (shareCount > MAX_SHARES_PER_POST) {
+      return c.json({ error: 'Share limit reached' }, 429);
+    }
 
     const pinnedKey = `post:${postId}:pinnedCommentId`;
     let pinnedCommentId = await redis.get(pinnedKey);
@@ -312,11 +394,19 @@ api.post('/share', async (c) => {
       await redis.set(pinnedKey, pinnedCommentId);
     }
 
-    const rule = getDailyRule(dateKey);
+    // Build the sector strip on the server so the client cannot inject arbitrary text.
+    const sectors = await loadDailySectors(postId, dateKey);
+    const finished = sectorsCleared >= SECTOR_COUNT;
+    const icons =
+      sectors
+        .slice(0, finished ? SECTOR_COUNT : Math.max(1, sectorsCleared + 1))
+        .map((s) => HAZARD_ICON[s.hazard])
+        .join('') + (finished ? '🏁' : '💥');
+
     const scoreText =
       `**Daily Drift • ${dateKey} • ${rule.name}**\n` +
-      `${body.sectorIcons ?? '🛣️'}\n` +
-      `u/${username} — Score: **${Math.round(Number(body.score) || 0)}** | Sectors: **${Math.round(Number(body.sectorsCleared) || 0)}/5** | Near-Misses: **${Math.round(Number(body.nearMisses) || 0)}**`;
+      `${icons}\n` +
+      `u/${username} — Score: **${score}** | Sectors: **${sectorsCleared}/${SECTOR_COUNT}** | Near-Misses: **${nearMisses}**`;
 
     await reddit.submitComment({
       id: pinnedCommentId as `t1_${string}`,
@@ -342,5 +432,3 @@ api.post('/subscribe', async (c) => {
     return c.json({ error: 'Failed to subscribe' }, 500);
   }
 });
-
-export { HAZARD_LABELS };

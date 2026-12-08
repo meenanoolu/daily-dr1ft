@@ -11,6 +11,9 @@ export const createPost = async () => {
     title: `Daily Dr1ft • ${dateKey}`,
   });
 
+  // Store the day first so comment triggers can recognise this as a daily post.
+  await redis.set(`post:${post.id}:dateKey`, dateKey);
+
   // Create one pinned comment so all player score shares post as child replies
   const pinned = await reddit.submitComment({
     id: post.id,
@@ -22,7 +25,6 @@ export const createPost = async () => {
 
   await pinned.distinguish(true);
 
-  await redis.set(`post:${post.id}:dateKey`, dateKey);
   await redis.set(`post:${post.id}:pinnedCommentId`, pinned.id);
 
   return post;

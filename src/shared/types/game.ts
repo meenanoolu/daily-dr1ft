@@ -14,6 +14,8 @@ export interface TopDriver {
 
 export interface DailyStateResponse {
   dateKey: string;
+  /** True when this post belongs to an earlier UTC day. Practice runs skip streak and leaderboard writes. */
+  isPractice: boolean;
   postId: string;
   username: string;
   sectors: SectorConfig[];
@@ -31,11 +33,12 @@ export interface CompleteRunRequest {
   sectorsCleared: number;
   nearMisses: number;
   survived: boolean;
+  /** Run length in seconds (used for the endless score cap). */
+  elapsedSec?: number;
 }
 
 export interface ShareScoreRequest {
   score: number;
   sectorsCleared: number;
   nearMisses: number;
-  sectorIcons: string; // e.g. "🟩🚛🌫️⚡🏁"
 }
