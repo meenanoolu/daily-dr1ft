@@ -117,12 +117,37 @@ const LEAD_NOTES = [
   493.88, 440, 0,
 ];
 
+type VolumeLevel = 'full' | 'low' | 'muted';
+
+/** Master gain per volume level. The compressor after it keeps peaks from clipping. */
+const VOLUME_GAIN: Record<VolumeLevel, number> = {
+  full: 2.6,
+  low: 1.1,
+  muted: 0,
+};
+
+const VOLUME_ICON: Record<VolumeLevel, string> = {
+  full: '🔊',
+  low: '🔉',
+  muted: '🔇',
+};
+const VOLUME_LABEL: Record<VolumeLevel, string> = {
+  full: 'Full',
+  low: 'Low',
+  muted: 'Muted',
+};
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
   private musicTimer: number | null = null;
   private musicStep = 0;
   private musicPlaying = false;
-  public muted = false;
+  private level: VolumeLevel = 'full';
+
+  public get muted(): boolean {
+    return this.level === 'muted';
+  }
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -132,7 +157,20 @@ class SoundEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       if (AudioCtx) {
-        this.ctx = new AudioCtx();
+        const ctx = new AudioCtx();
+        // Every sound goes: voice gain -> master gain -> compressor -> speakers.
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.setValueAtTime(-18, ctx.currentTime);
+        compressor.knee.setValueAtTime(20, ctx.currentTime);
+        compressor.ratio.setValueAtTime(8, ctx.currentTime);
+        compressor.attack.setValueAtTime(0.003, ctx.currentTime);
+        compressor.release.setValueAtTime(0.2, ctx.currentTime);
+        const master = ctx.createGain();
+        master.gain.setValueAtTime(VOLUME_GAIN[this.level], ctx.currentTime);
+        master.connect(compressor);
+        compressor.connect(ctx.destination);
+        this.ctx = ctx;
+        this.masterGain = master;
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
@@ -141,13 +179,25 @@ class SoundEngine {
     return this.ctx;
   }
 
+  /** Where voices connect. Falls back to the speakers if the master bus is missing. */
+  private out(ctx: AudioContext): AudioNode {
+    return this.masterGain ?? ctx.destination;
+  }
+
   public unlock() {
     this.ensureContext();
   }
 
-  public setMuted(next: boolean) {
-    this.muted = next;
-    if (next) {
+  public setVolume(next: VolumeLevel) {
+    this.level = next;
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(
+        VOLUME_GAIN[next],
+        this.ctx.currentTime,
+        0.015
+      );
+    }
+    if (next === 'muted') {
       this.pauseMusicTimer();
     } else if (this.musicPlaying) {
       this.resumeMusicTimer();
@@ -202,7 +252,7 @@ class SoundEngine {
     bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
     bassOsc.connect(bassFilter);
     bassFilter.connect(bassGain);
-    bassGain.connect(ctx.destination);
+    bassGain.connect(this.out(ctx));
     bassOsc.start(now);
     bassOsc.stop(now + 0.11);
 
@@ -215,7 +265,7 @@ class SoundEngine {
       kickGain.gain.setValueAtTime(0.085, now);
       kickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
       kickOsc.connect(kickGain);
-      kickGain.connect(ctx.destination);
+      kickGain.connect(this.out(ctx));
       kickOsc.start(now);
       kickOsc.stop(now + 0.095);
     }
@@ -229,7 +279,7 @@ class SoundEngine {
       leadGain.gain.setValueAtTime(0.018, now);
       leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
       leadOsc.connect(leadGain);
-      leadGain.connect(ctx.destination);
+      leadGain.connect(this.out(ctx));
       leadOsc.start(now);
       leadOsc.stop(now + 0.115);
     }
@@ -248,7 +298,7 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.11, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.out(ctx));
     osc.start(now);
     osc.stop(now + 0.12);
   }
@@ -265,7 +315,7 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.09, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.out(ctx));
     osc.start(now);
     osc.stop(now + 0.17);
   }
@@ -282,7 +332,7 @@ class SoundEngine {
     gain.gain.setValueAtTime(0.18, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(this.out(ctx));
     osc.start(now);
     osc.stop(now + 0.3);
   }
@@ -745,7 +795,7 @@ export const Game = () => {
   const [mode, setMode] = useState<'daily' | 'endless'>('daily');
   const [phase, setPhase] = useState<'ready' | 'playing' | 'ended'>('ready');
   const [runKey, setRunKey] = useState(0);
-  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState<VolumeLevel>('full');
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const [hud, setHud] = useState({
     score: 0,
@@ -1781,10 +1831,12 @@ export const Game = () => {
     };
   }, [phase, mode, runKey, finishRun]);
 
-  const toggleMute = () => {
-    const next = !muted;
-    soundRef.current.setMuted(next);
-    setMuted(next);
+  // Full -> Low -> Muted -> Full
+  const cycleVolume = () => {
+    const next: VolumeLevel =
+      volume === 'full' ? 'low' : volume === 'low' ? 'muted' : 'full';
+    soundRef.current.setVolume(next);
+    setVolume(next);
   };
 
   const handleShareScore = async () => {
@@ -1868,12 +1920,12 @@ export const Game = () => {
           </span>
           <button
             type="button"
-            onClick={toggleMute}
+            onClick={cycleVolume}
             className="text-zinc-200 hover:text-white cursor-pointer"
-            title={muted ? 'Unmute Audio' : 'Mute Audio'}
-            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+            title={`Volume: ${VOLUME_LABEL[volume]} (click to change)`}
+            aria-label={`Volume ${VOLUME_LABEL[volume]}. Click to change.`}
           >
-            {muted ? '🔇' : '🔊'}
+            {VOLUME_ICON[volume]}
           </button>
         </div>
       </div>
