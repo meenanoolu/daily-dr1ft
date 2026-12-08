@@ -1,3 +1,5 @@
+import type { HazardType } from './types/game';
+
 /** Constants shared by the game client and the server score sanity check. */
 export const SECTOR_COUNT = 5;
 export const SECTOR_DURATION = 8; // seconds per sector
@@ -18,6 +20,21 @@ const MAX_SPEED_MULT_ENDLESS = MAX_SPEED_MULT_DAILY + 0.85;
 /** Extra tolerance so no legitimate high-skill run is ever rejected. */
 const HEADROOM = 1.15;
 export const MAX_ENDLESS_SECONDS = 3600;
+
+/**
+ * Traffic speed multiplier for a sector: the ramp up the run, a small boost for Speed Trap
+ * and Midnight Fog, any Endless ramp, and the day's pace. Shared by the sim and the medal targets.
+ */
+export function sectorSpeedMult(
+  sectorIndex: number,
+  hazard: HazardType,
+  pace: number,
+  endlessBoost = 0
+): number {
+  const baseRamp = 0.88 + Math.min(sectorIndex, 4) * 0.1;
+  const hazardBoost = hazard === 'fast' ? 0.2 : hazard === 'fog' ? 0.05 : 0;
+  return baseRamp + hazardBoost + endlessBoost + pace;
+}
 
 export type ScoreCapInput = {
   mode: 'daily' | 'endless';

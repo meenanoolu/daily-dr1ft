@@ -12,6 +12,13 @@ export interface TopDriver {
   score: number;
 }
 
+/** A recorded driving line: the player's x position every 0.1s of a Daily run. */
+export type GhostRun = {
+  username: string;
+  score: number;
+  samples: number[];
+};
+
 export interface DailyStateResponse {
   dateKey: string;
   /** True when this post belongs to an earlier UTC day. Practice runs skip streak and leaderboard writes. */
@@ -28,6 +35,8 @@ export interface DailyStateResponse {
   avgScore: number | null;
   /** True when this player already clicked Join (our own flag; the app cannot read memberships). */
   joined: boolean;
+  /** Today's #1 ghost, or null until a Daily run sets one. */
+  ghost: GhostRun | null;
   topDriver: TopDriver | null;
 }
 

@@ -10,7 +10,13 @@ import { getDailyRule } from '../../shared/dailyRule';
 import { HAZARD_ICON, HAZARD_LABEL, isHazardType } from '../../shared/hazards';
 import { dedupeSectors } from '../../shared/sectors';
 import { hashString } from '../../shared/rng';
+import { maybeSaveGhost, readGhost } from '../core/ghost';
 import { SECTOR_COUNT, getMaxScore } from '../../shared/scoring';
+import {
+  MEDAL_LABEL,
+  getMedalLadder,
+  getMedalProgress,
+} from '../../shared/medals';
 import type {
   ArchiveResponse,
   LeaderboardResponse,
@@ -212,6 +218,7 @@ api.get('/state', async (c) => {
       standing,
       avgScore,
       joined,
+      ghost,
     ] = await Promise.all([
       redis.get(`user:${username}:streak`),
       redis.get(`user:${username}:bestDaily:${dateKey}`),
@@ -221,6 +228,7 @@ api.get('/state', async (c) => {
       readStanding(postId, dateKey, username, false),
       readAvgScore(postId, dateKey),
       hasJoined(username),
+      readGhost(postId, dateKey),
     ]);
 
     const leader = standing.top[0];
@@ -239,6 +247,7 @@ api.get('/state', async (c) => {
       communityRuns: communityRunsRaw ? Number(communityRunsRaw) || 0 : 0,
       avgScore,
       joined,
+      ghost,
       topDriver: leader
         ? { username: leader.username, score: leader.score }
         : null,
@@ -266,6 +275,7 @@ api.post('/complete', async (c) => {
       nearMisses?: number;
       survived?: boolean;
       elapsedSec?: number;
+      ghost?: unknown;
     };
 
     const mode = body.mode === 'endless' ? 'endless' : 'daily';
@@ -345,6 +355,24 @@ api.post('/complete', async (c) => {
         });
       } catch (error) {
         console.error('stats write error:', error);
+      }
+
+      // Today's #1 ghost. Invalid or missing samples are ignored and never block the score.
+      try {
+        const [top] = await redis.zRange(`post:${postId}:lb:${dateKey}`, 0, 0, {
+          by: 'rank',
+          reverse: true,
+        });
+        await maybeSaveGhost({
+          postId,
+          dateKey,
+          username,
+          score,
+          samples: body.ghost,
+          topScore: top ? Number(top.score) || 0 : score,
+        });
+      } catch (error) {
+        console.error('ghost write error:', error);
       }
     }
 
@@ -491,10 +519,17 @@ api.post('/share', async (c) => {
         .map((s) => HAZARD_ICON[s.hazard])
         .join('') + (finished ? '🏁' : '💥');
 
+    // The medal is worked out here from the score and today's road, so a client cannot claim one.
+    const medal = getMedalProgress(
+      { score, sectorsCleared },
+      getMedalLadder(sectors, rule)
+    ).tier;
+    const medalText = medal ? ` Medal: **${MEDAL_LABEL[medal]}** |` : '';
+
     const scoreText =
       `**Daily Drift • ${dateKey} • ${rule.name}**\n` +
       `${icons}\n` +
-      `u/${username} — Score: **${score}** | Sectors: **${sectorsCleared}/${SECTOR_COUNT}** | Near-Misses: **${nearMisses}**`;
+      `u/${username} — Score: **${score}** |${medalText} Sectors: **${sectorsCleared}/${SECTOR_COUNT}** | Near-Misses: **${nearMisses}**`;
 
     await reddit.submitComment({
       id: pinnedCommentId as `t1_${string}`,

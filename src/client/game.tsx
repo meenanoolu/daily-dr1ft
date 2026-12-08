@@ -5,9 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { telemetry } from '@devvit/analytics/client/reddit';
 import type {
   DailyStateResponse,
+  GhostRun,
   HazardType,
   SectorConfig,
 } from '../shared/types/game';
+import { GHOST_HZ, GHOST_MAX_SAMPLES } from '../shared/ghost';
+import { getMedalLadder, getMedalProgress, medalHint } from '../shared/medals';
+import type { MedalProgress } from '../shared/medals';
+import { MedalBadge } from './components/MedalBadge';
 import { getDailyRule } from '../shared/dailyRule';
 import type { DailyRule } from '../shared/dailyRule';
 import { HAZARD_ICON } from '../shared/hazards';
@@ -19,6 +24,7 @@ import {
   FINISH_BONUS,
   BASE_POINTS_PER_SECOND,
   MAX_COMBO,
+  sectorSpeedMult,
   NEAR_MISS_BASE,
   SECTOR_DURATION,
 } from '../shared/scoring';
@@ -95,6 +101,10 @@ interface SkidMark {
   x: number;
   y: number;
   alpha: number;
+  /** Trail width in px. */
+  w: number;
+  /** 0 for plain drifting, up to 1 during DRIFT x2-x5 combos. */
+  heat: number;
 }
 
 interface RunSummary {
@@ -105,6 +115,10 @@ interface RunSummary {
   survived: boolean;
   sectorIcons: string;
   elapsedSec: number;
+  /** 10 Hz x-position line of a real Daily run, sent so it can become today's #1 ghost. */
+  ghost?: number[];
+  /** Medal earned and what the next one needs. Daily runs only. */
+  medal?: MedalProgress;
 }
 
 const FALLBACK_SECTORS: SectorConfig[] = [
@@ -486,6 +500,59 @@ function drawPlayerCar(
   ctx.restore();
 }
 
+/** Translucent cyan hologram of today's #1 driver, with a crown label below the car. */
+function drawGhostCar(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tilt: number,
+  alpha: number,
+  name: string
+) {
+  ctx.save();
+  ctx.globalAlpha = 0.6 * alpha;
+  ctx.translate(x, y);
+  ctx.rotate(tilt);
+  ctx.fillStyle = 'rgba(34, 211, 238, 0.28)';
+  drawRoundedRect(ctx, -w / 2, -h / 2, w, h, 10);
+  ctx.fill();
+  ctx.strokeStyle = '#22d3ee';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(207, 250, 254, 0.45)';
+  drawRoundedRect(ctx, -w / 2 + 5, -h / 2 + 13, w - 10, 12, 4);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(207, 250, 254, 0.18)';
+  for (let ly = -h / 2 + 4; ly < h / 2 - 2; ly += 6) {
+    ctx.fillRect(-w / 2 + 3, ly, w - 6, 1);
+  }
+  ctx.restore();
+
+  // Label sits below the car so it never covers the DRIFT floating text above the player.
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = '800 10px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const text = fitText(ctx, `👑 ${name}`, 120);
+  const labelW = ctx.measureText(text).width + 12;
+  const labelX = Math.max(
+    ROAD_LEFT + labelW / 2 + 2,
+    Math.min(ROAD_LEFT + ROAD_W - labelW / 2 - 2, x)
+  );
+  const labelY = y + h / 2 + 12;
+  ctx.fillStyle = 'rgba(13, 15, 20, 0.85)';
+  ctx.fillRect(labelX - labelW / 2, labelY - 8, labelW, 16);
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.7)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(labelX - labelW / 2 + 0.5, labelY - 7.5, labelW - 1, 15);
+  ctx.fillStyle = '#a5f3fc';
+  ctx.fillText(text, labelX, labelY + 0.5);
+  ctx.restore();
+}
+
 function drawTrafficCar(ctx: CanvasRenderingContext2D, o: Obstacle) {
   const x = o.x - o.w / 2;
   const y = o.y - o.h / 2;
@@ -828,6 +895,9 @@ export const Game = () => {
     dailySeedString(todayUtcKey(), FALLBACK_SECTORS)
   );
   const startingRef = useRef(false);
+  const ghostRef = useRef<GhostRun | null>(null);
+  const practiceRef = useRef(false);
+  const meRef = useRef('');
   const noticeTimerRef = useRef<number | null>(null);
 
   const [roadReady, setRoadReady] = useState(false);
@@ -912,6 +982,9 @@ export const Game = () => {
     setDailyState(data);
     setIsPractice(Boolean(data.isPractice));
     ruleRef.current = getDailyRule(data.dateKey);
+    ghostRef.current = data.ghost ?? null;
+    practiceRef.current = Boolean(data.isPractice);
+    meRef.current = data.username;
     if (data.sectors?.length === FALLBACK_SECTORS.length) {
       sectorsRef.current = data.sectors;
       // Seed = date + hazard signature, so every player gets the identical road.
@@ -1129,6 +1202,7 @@ export const Game = () => {
             nearMisses: result.nearMisses,
             survived: result.survived,
             elapsedSec: result.elapsedSec,
+            ...(result.ghost ? { ghost: result.ghost } : {}),
           }),
         });
         if (res.ok) {
@@ -1246,6 +1320,17 @@ export const Game = () => {
     const scoreMult = ruleRef.current.scoreMult;
     const pace = ruleRef.current.pace;
 
+    // Ghost: race today's #1 driver (Daily and Practice), and record this run's line (real Daily runs only).
+    const ghost = mode === 'daily' ? ghostRef.current : null;
+    const ghostName =
+      ghost && ghost.username === meRef.current
+        ? 'You'
+        : (ghost?.username ?? '');
+    const recording = mode === 'daily' && !practiceRef.current;
+    const ladder = getMedalLadder(sectors, ruleRef.current);
+    const ghostSamples: number[] = [];
+    let nextGhostSampleAt = 0;
+
     // Daily traffic comes only from these seeded streams. Math.random is kept for visual effects.
     // Endless mode gets a fresh seed each run.
     const seed = mode === 'daily' ? seedRef.current : `endless#${Date.now()}`;
@@ -1313,11 +1398,9 @@ export const Game = () => {
       rawIndex = found.rawIndex;
       isIce = sector.hazard === 'ice';
       isFast = sector.hazard === 'fast';
-      const baseRamp = 0.88 + Math.min(rawIndex, 4) * 0.1;
-      const hazardBoost = isFast ? 0.2 : sector.hazard === 'fog' ? 0.05 : 0;
       const endlessBoost =
         mode === 'endless' ? Math.min(elapsed * 0.014, 0.85) : 0;
-      speedMult = baseRamp + hazardBoost + endlessBoost + pace;
+      speedMult = sectorSpeedMult(rawIndex, sector.hazard, pace, endlessBoost);
       maxSpeed = isIce ? 355 : 310;
     };
     refreshSectorState();
@@ -1637,15 +1720,21 @@ export const Game = () => {
         soundRef.current.playSectorUp();
         void telemetry.progress({ progress: 1 }).catch(() => {});
         const icons = sectors.map((s) => HAZARD_ICON[s.hazard]).join('') + '🏁';
+        const finalScore = Math.round(score + FINISH_BONUS * scoreMult);
         endRun(
           {
             mode: 'daily',
-            score: Math.round(score + FINISH_BONUS * scoreMult),
+            score: finalScore,
             sectorsCleared: sectors.length,
             nearMisses,
             survived: true,
             sectorIcons: icons,
             elapsedSec: Math.round(elapsed),
+            ...(recording ? { ghost: [...ghostSamples] } : {}),
+            medal: getMedalProgress(
+              { score: finalScore, sectorsCleared: sectors.length },
+              ladder
+            ),
           },
           'finish'
         );
@@ -1688,10 +1777,35 @@ export const Game = () => {
         vx = 0;
       }
 
-      if (Math.abs(vx) > (isIce ? 45 : 85)) {
-        skids.push({ x: playerX - 11, y: playerY + 25, alpha: 0.45 });
-        skids.push({ x: playerX + 11, y: playerY + 25, alpha: 0.45 });
+      if (recording) {
+        while (
+          elapsed >= nextGhostSampleAt &&
+          ghostSamples.length < GHOST_MAX_SAMPLES
+        ) {
+          ghostSamples.push(Math.round(playerX));
+          nextGhostSampleAt += 1 / GHOST_HZ;
+        }
+      }
 
+      // Rubber trails behind the rear tyres: sharp steering, and lighter steering while a DRIFT combo is live.
+      const comboHeat =
+        nearMissCombo >= 2 ? Math.min(1, 0.4 + 0.15 * nearMissCombo) : 0;
+      if (
+        Math.abs(vx) > (isIce ? 45 : 85) ||
+        (comboHeat > 0 && Math.abs(vx) > 40)
+      ) {
+        for (const side of [-11, 11]) {
+          skids.push({
+            x: playerX + side,
+            y: playerY + 25,
+            alpha: 0.6 + comboHeat * 0.3,
+            w: 5 + comboHeat * 3,
+            heat: comboHeat,
+          });
+        }
+      }
+
+      if (Math.abs(vx) > (isIce ? 45 : 85)) {
         if (Math.random() < 0.85) {
           const sparkDir = vx > 0 ? -1 : 1;
           particles.push({
@@ -1710,7 +1824,7 @@ export const Game = () => {
       for (let i = skids.length - 1; i >= 0; i--) {
         const s = skids[i]!;
         s.y += 340 * speedMult * dt;
-        s.alpha -= 0.45 * dt;
+        s.alpha -= 0.35 * dt;
         if (s.alpha <= 0 || s.y > CANVAS_H) skids.splice(i, 1);
       }
 
@@ -1758,6 +1872,15 @@ export const Game = () => {
               survived: false,
               sectorIcons: icons,
               elapsedSec: Math.round(elapsed),
+              ...(recording ? { ghost: [...ghostSamples] } : {}),
+              ...(mode === 'daily'
+                ? {
+                    medal: getMedalProgress(
+                      { score: Math.round(score), sectorsCleared: cleared },
+                      ladder
+                    ),
+                  }
+                : {}),
             },
             'crash'
           );
@@ -1888,10 +2011,36 @@ export const Game = () => {
       ctx.fillStyle = isIce ? '#152238' : '#141624';
       ctx.fillRect(ROAD_LEFT, 0, ROAD_W, CANVAS_H);
 
-      if (isFast || speedMult > 1.35) {
-        ctx.strokeStyle = isFast
-          ? 'rgba(254, 202, 202, 0.3)'
-          : 'rgba(255, 255, 255, 0.18)';
+      if (isFast) {
+        // Speed Trap: streaks hug the outer edges and the strip beside the rails, never the traffic lanes.
+        const scroll = elapsed * 560;
+        ctx.lineWidth = 2;
+        for (let k = 0; k < 9; k++) {
+          const ly =
+            ((k * 71 + scroll * (0.8 + (k % 3) * 0.25)) % (CANVAS_H + 60)) - 60;
+          const len = 34 + (k % 4) * 14;
+          const outerX = 6 + ((k * 11) % 22);
+          ctx.strokeStyle = 'rgba(254, 202, 202, 0.32)';
+          for (const x of [outerX, CANVAS_W - outerX]) {
+            ctx.beginPath();
+            ctx.moveTo(x, ly);
+            ctx.lineTo(x, ly + len);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = 'rgba(254, 202, 202, 0.14)';
+          const innerOffset = 5 + (k % 3) * 4;
+          for (const x of [
+            ROAD_LEFT + innerOffset,
+            ROAD_LEFT + ROAD_W - innerOffset,
+          ]) {
+            ctx.beginPath();
+            ctx.moveTo(x, ly);
+            ctx.lineTo(x, ly + len * 0.7);
+            ctx.stroke();
+          }
+        }
+      } else if (speedMult > 1.35) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
         ctx.lineWidth = 2;
         for (let s = 0; s < 10; s++) {
           const sx = ROAD_LEFT + 10 + ((s * 31) % (ROAD_W - 20));
@@ -1903,9 +2052,42 @@ export const Game = () => {
         }
       }
 
+      if (isIce) {
+        // Black Ice: a slow cool sheen and twinkling frost glints on the asphalt, under all traffic.
+        const scroll = elapsed * 300;
+        ctx.fillStyle = 'rgba(186, 230, 253, 0.05)';
+        ctx.fillRect(
+          ROAD_LEFT,
+          ((scroll * 0.7) % (CANVAS_H + 140)) - 140,
+          ROAD_W,
+          90
+        );
+        ctx.lineWidth = 1;
+        for (let k = 0; k < 16; k++) {
+          const gx = ROAD_LEFT + 8 + ((k * 53) % (ROAD_W - 16));
+          const gy = (k * 47 + scroll * 0.9) % CANVAS_H;
+          const twinkle = 0.5 + 0.5 * Math.sin(elapsed * 4 + k * 1.7);
+          const r = 2 + twinkle * 2;
+          ctx.strokeStyle = `rgba(207, 250, 254, ${0.1 + 0.25 * twinkle})`;
+          ctx.beginPath();
+          ctx.moveTo(gx - r, gy);
+          ctx.lineTo(gx + r, gy);
+          ctx.moveTo(gx, gy - r);
+          ctx.lineTo(gx, gy + r);
+          ctx.stroke();
+        }
+      }
+
       for (const s of skids) {
-        ctx.fillStyle = `rgba(5, 6, 12, ${Math.max(0, s.alpha)})`;
-        ctx.fillRect(s.x - 3, s.y, 6, 12);
+        const a = Math.max(0, s.alpha);
+        // Faint edge (warm during combos) so the trail is visible on dark asphalt.
+        ctx.fillStyle =
+          s.heat > 0
+            ? `rgba(251, 146, 60, ${a * 0.35 * s.heat})`
+            : `rgba(148, 163, 184, ${a * 0.22})`;
+        ctx.fillRect(s.x - s.w / 2 - 1, s.y, s.w + 2, 12);
+        ctx.fillStyle = `rgba(2, 3, 8, ${a})`;
+        ctx.fillRect(s.x - s.w / 2, s.y, s.w, 12);
       }
 
       const railColor = isFast ? '#ef4444' : isIce ? '#38bdf8' : '#f97316';
@@ -1985,6 +2167,35 @@ export const Game = () => {
         ctx.fillStyle = p.color;
         ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size * 1.6);
         ctx.restore();
+      }
+
+      if (ghost) {
+        const idx = elapsed * GHOST_HZ;
+        const last = ghost.samples.length - 1;
+        // Fade out over 0.4s once the ghost's recorded run is over (it crashed or finished).
+        const fade = idx <= last ? 1 : Math.max(0, 1 - (idx - last) / 4);
+        if (fade > 0) {
+          const i0 = Math.min(last, Math.max(0, Math.floor(idx)));
+          const i1 = Math.min(last, i0 + 1);
+          const frac = idx >= last ? 0 : idx - i0;
+          const x0 = ghost.samples[i0] ?? playerX;
+          const x1 = ghost.samples[i1] ?? x0;
+          const ghostX = x0 + (x1 - x0) * frac;
+          const ghostVx = Math.max(
+            -1,
+            Math.min(1, ((x1 - x0) * GHOST_HZ) / maxSpeed)
+          );
+          drawGhostCar(
+            ctx,
+            ghostX,
+            playerY,
+            playerW,
+            playerH,
+            ghostVx * (isIce ? 0.3 : 0.18),
+            fade,
+            ghostName
+          );
+        }
       }
 
       const tilt = (vx / maxSpeed) * (isIce ? 0.3 : 0.18);
@@ -2368,9 +2579,18 @@ export const Game = () => {
                 {summary.score}{' '}
                 <span className="text-lg text-orange-400 not-italic">PTS</span>
               </h2>
-              <div className="text-base tracking-widest mb-3">
+              <div className="text-base tracking-widest mb-1.5">
                 {summary.sectorIcons}
               </div>
+
+              {summary.medal && (
+                <div className="flex items-center justify-center gap-2 mb-2.5 text-[11px] font-mono">
+                  <MedalBadge tier={summary.medal.tier} />
+                  <span className="text-zinc-300 tabular-nums">
+                    {medalHint(summary.medal)}
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-3 gap-2 w-full mb-3 text-xs font-mono">
                 <div className="bg-[#141720] border border-zinc-700 rounded-sm p-1.5">
