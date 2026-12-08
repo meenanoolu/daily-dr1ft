@@ -877,6 +877,11 @@ function drawArcadeCone(ctx: CanvasRenderingContext2D, o: Obstacle) {
   ctx.restore();
 }
 
+/** Full username, with a clean ellipsis only when it is longer than 20 characters. */
+function attributionName(name: string): string {
+  return name.length > 20 ? `${name.slice(0, 19)}…` : name;
+}
+
 function pickPalette(rng: Rng) {
   return TRAFFIC_PALETTES[rng.int(TRAFFIC_PALETTES.length)]!;
 }
@@ -1364,6 +1369,7 @@ export const Game = () => {
     let hudTimer = 0;
     let lastSectorIndex = -1;
     let bannerText = '';
+    let bannerSub = '';
     let bannerAlpha = 0;
     let shakeTimer = 0;
     let rimFlash = 0; // golden rim on the car after a DRIFT combo near-miss
@@ -1757,6 +1763,9 @@ export const Game = () => {
         }
         lastSectorIndex = rawIndex;
         bannerText = `${HAZARD_ICON[sector.hazard]} ${sector.label.toUpperCase()}`;
+        bannerSub = sector.addedBy
+          ? `Sabotaged by u/${attributionName(sector.addedBy)}`
+          : '';
         bannerAlpha = 1.4;
       }
       if (bannerAlpha > 0) {
@@ -2248,17 +2257,28 @@ export const Game = () => {
       }
 
       if (bannerAlpha > 0) {
+        const hasSub = bannerSub !== '';
+        const boxH = hasSub ? 46 : 36;
         ctx.save();
         ctx.globalAlpha = Math.min(1, bannerAlpha);
         ctx.fillStyle = 'rgba(9, 10, 18, 0.86)';
-        ctx.fillRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
+        ctx.fillRect(ROAD_LEFT + 6, 84, ROAD_W - 12, boxH);
         ctx.strokeStyle = railColor;
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(ROAD_LEFT + 6, 84, ROAD_W - 12, 36);
-        ctx.font = 'italic 900 14px system-ui, sans-serif';
-        ctx.fillStyle = '#ffedd5';
+        ctx.strokeRect(ROAD_LEFT + 6, 84, ROAD_W - 12, boxH);
         ctx.textAlign = 'center';
-        ctx.fillText(bannerText, CANVAS_W / 2, 107);
+        ctx.font = 'italic 900 14px system-ui, sans-serif';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(
+          fitText(ctx, bannerText, ROAD_W - 28),
+          CANVAS_W / 2,
+          hasSub ? 102 : 107
+        );
+        if (hasSub) {
+          ctx.font = '700 11px system-ui, sans-serif';
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(fitText(ctx, bannerSub, ROAD_W - 28), CANVAS_W / 2, 120);
+        }
         ctx.restore();
       }
 
@@ -2274,23 +2294,44 @@ export const Game = () => {
         );
         const bx = ROAD_LEFT + 6;
         const bw = ROAD_W - 12;
+        const hasSub = Boolean(next.addedBy);
+        const boxH = hasSub ? 40 : 28;
+        const top = hasSub ? 136 : 126;
         ctx.save();
         ctx.globalAlpha = Math.max(0, warnAlpha);
         ctx.fillStyle = '#0d0f14';
-        ctx.fillRect(bx, 126, bw, 28);
+        ctx.fillRect(bx, top, bw, boxH);
         ctx.strokeStyle = '#f59e0b';
         ctx.lineWidth = 1;
-        ctx.strokeRect(bx + 0.5, 126.5, bw - 1, 27);
+        ctx.strokeRect(bx + 0.5, top + 0.5, bw - 1, boxH - 1);
         ctx.fillStyle = '#f59e0b';
-        ctx.fillRect(bx, 126, 4, 28);
-        ctx.font = '800 12px system-ui, sans-serif';
+        ctx.fillRect(bx, top, 4, boxH);
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = '#fef3c7';
-        const text = `NEXT: ${HAZARD_ICON[next.hazard]} ${next.label.toUpperCase()}${
-          next.addedBy ? ` · u/${next.addedBy}` : ''
-        }`;
-        ctx.fillText(fitText(ctx, text, bw - 18), bx + 11, 141);
+        ctx.font = '800 12px system-ui, sans-serif';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(
+          fitText(
+            ctx,
+            `NEXT: ${HAZARD_ICON[next.hazard]} ${next.label.toUpperCase()}`,
+            bw - 18
+          ),
+          bx + 11,
+          top + (hasSub ? 12 : 15)
+        );
+        if (next.addedBy) {
+          ctx.font = '700 10.5px system-ui, sans-serif';
+          ctx.fillStyle = '#fbbf24';
+          ctx.fillText(
+            fitText(
+              ctx,
+              `Sabotaged by u/${attributionName(next.addedBy)}`,
+              bw - 18
+            ),
+            bx + 11,
+            top + 28
+          );
+        }
         ctx.restore();
       }
 

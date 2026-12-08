@@ -163,14 +163,15 @@ export const Splash = () => {
               <span className="text-base leading-none">
                 {HAZARD_ICON[sector.hazard]}
               </span>
+              <span className="text-[10px] font-semibold w-full truncate text-center mt-0.5 text-white">
+                {HAZARD_SHORT[sector.hazard]}
+              </span>
               <span
-                className={`text-[10px] font-medium w-full truncate text-center mt-0.5 ${
-                  sector.addedBy ? 'text-amber-300' : 'text-zinc-300'
+                className={`text-[9px] w-full truncate text-center ${
+                  sector.addedBy ? 'text-amber-300' : 'text-transparent'
                 }`}
               >
-                {sector.addedBy
-                  ? `u/${sector.addedBy}`
-                  : HAZARD_SHORT[sector.hazard]}
+                {sector.addedBy ? `by u/${sector.addedBy}` : '·'}
               </span>
             </div>
           ))}
