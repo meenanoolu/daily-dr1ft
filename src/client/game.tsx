@@ -37,6 +37,13 @@ import { ArchiveModal } from './components/ArchiveModal';
 import { GuideModal } from './components/GuideModal';
 import { ScoresModal } from './components/ScoresModal';
 import { UtilityBar } from './components/UtilityBar';
+import { IconButton } from './components/IconButton';
+import {
+  PauseIcon,
+  VolumeFullIcon,
+  VolumeLowIcon,
+  VolumeMutedIcon,
+} from './components/Icons';
 
 const CANVAS_W = 360;
 const CANVAS_H = 560;
@@ -46,7 +53,7 @@ const LANE_COUNT = 4; // 4 tighter lanes (~73px each) to eliminate lane-camping 
 const LANE_W = ROAD_W / LANE_COUNT;
 const FIXED_STEP = 1 / 60; // fixed simulation step keeps the daily road identical on every device
 /** Vertical space (px) reserved for the HUD, progress bar and page padding. */
-const CHROME_H = 84;
+const CHROME_H = 96;
 const MAX_SCALE = 1.25;
 const FOG_FADE = 0.45; // seconds to fade Midnight Fog in and out
 const WARN_LEAD = 1.5; // seconds of notice before the next sector starts
@@ -158,11 +165,11 @@ const VOLUME_GAIN: Record<VolumeLevel, number> = {
   muted: 0,
 };
 
-const VOLUME_ICON: Record<VolumeLevel, string> = {
-  full: '🔊',
-  low: '🔉',
-  muted: '🔇',
-};
+function volumeIcon(level: VolumeLevel, size = 17) {
+  if (level === 'muted') return <VolumeMutedIcon size={size} />;
+  if (level === 'low') return <VolumeLowIcon size={size} />;
+  return <VolumeFullIcon size={size} />;
+}
 const VOLUME_LABEL: Record<VolumeLevel, string> = {
   full: 'Full',
   low: 'Low',
@@ -2375,12 +2382,12 @@ export const Game = () => {
 
   return (
     <div className="flex flex-col items-center justify-center h-dvh overflow-hidden bg-[#0d0f14] text-zinc-100 p-2 select-none">
-      {/* Sleek Arcade Top HUD */}
+      {/* Top HUD: score left, sector name centre, sector pill + pause + sound right */}
       <div
-        className="flex items-center justify-between text-xs font-mono mb-1.5 px-2 py-1.5 rounded-sm bg-[#141720] border border-zinc-700 border-l-4 border-l-orange-500"
+        className="flex items-center justify-between gap-2 text-xs font-mono mb-1.5 pl-2.5 pr-1 py-1 min-h-[42px] rounded-lg bg-[#141720] border border-[#2a3142] border-l-4 border-l-orange-500"
         style={{ width: stageW }}
       >
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <span className="text-[10px] text-zinc-300">PTS</span>
           <span className="text-white font-black text-sm tracking-tight tabular-nums">
             {hud.score}
@@ -2391,40 +2398,27 @@ export const Game = () => {
             </span>
           )}
         </div>
-        <div className="text-center truncate px-1.5 min-w-0">
-          <span className="text-orange-400 font-bold tracking-wide">
-            {hud.sectorLabel}
-          </span>
-          {hud.addedBy && (
-            <span className="text-zinc-300 ml-1 text-[10px]">
-              u/{hud.addedBy}
-            </span>
-          )}
+        <div className="flex-1 min-w-0 text-center truncate text-orange-400 font-bold tracking-wide">
+          {hud.sectorLabel}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <span className="px-1.5 py-0.5 rounded-sm bg-[#0d0f14] border border-zinc-700 text-orange-300 font-bold text-[10px] tabular-nums">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="px-1.5 py-0.5 rounded-md bg-[#0d0f14] border border-[#2a3142] text-orange-300 font-bold text-[10px] tabular-nums">
             {mode === 'daily' ? `S${hud.sectorIndex + 1}/5` : '∞'}
           </span>
           {phase === 'playing' && (
-            <button
-              type="button"
-              onClick={pauseGame}
-              className="text-zinc-200 hover:text-white cursor-pointer"
-              title="Pause (P)"
-              aria-label="Pause"
-            >
-              ⏸
-            </button>
+            <IconButton label="Pause" title="Pause (P)" onClick={pauseGame}>
+              <PauseIcon size={15} />
+            </IconButton>
           )}
-          <button
-            type="button"
-            onClick={cycleVolume}
-            className="text-zinc-200 hover:text-white cursor-pointer"
-            title={`Volume: ${VOLUME_LABEL[volume]} (click to change)`}
-            aria-label={`Volume ${VOLUME_LABEL[volume]}. Click to change.`}
-          >
-            {VOLUME_ICON[volume]}
-          </button>
+          {phase === 'playing' && (
+            <IconButton
+              label={`Volume ${VOLUME_LABEL[volume]}. Click to change.`}
+              title={`Volume: ${VOLUME_LABEL[volume]} (click to change)`}
+              onClick={cycleVolume}
+            >
+              {volumeIcon(volume)}
+            </IconButton>
+          )}
         </div>
       </div>
 
@@ -2525,7 +2519,7 @@ export const Game = () => {
 
           {isPractice && (
             <div
-              className={`absolute ${phase === 'playing' ? 'top-1.5' : 'top-10'} left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-amber-400 text-[10px] font-black tracking-widest text-black whitespace-nowrap pointer-events-none`}
+              className={`absolute ${phase === 'playing' ? 'top-1.5' : 'top-[56px]'} left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-amber-400 text-[10px] font-black tracking-widest text-black whitespace-nowrap pointer-events-none`}
             >
               PRACTICE · SCORES NOT SAVED
             </div>
@@ -2567,7 +2561,7 @@ export const Game = () => {
 
           {/* End screen: matte timing-board card */}
           {phase === 'ended' && summary && (
-            <div className="absolute inset-0 bg-[#0d0f14]/95 flex flex-col items-center justify-center p-4 pt-8 text-center">
+            <div className="absolute inset-0 bg-[#0d0f14]/95 flex flex-col items-center justify-center p-4 pt-14 text-center">
               <div className="absolute top-0 inset-x-0 flex h-1" aria-hidden>
                 <span className="flex-1 bg-orange-500" />
                 <span className="w-10 bg-amber-400" />
@@ -2744,6 +2738,11 @@ export const Game = () => {
               onScores={() => setModal('scores')}
               onArchive={() => setModal('archive')}
               onGuide={() => setModal('guide')}
+              sound={{
+                label: `Volume ${VOLUME_LABEL[volume]}. Click to change.`,
+                icon: volumeIcon(volume),
+                onClick: cycleVolume,
+              }}
             />
           )}
 
