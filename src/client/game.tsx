@@ -33,6 +33,18 @@ const FIXED_STEP = 1 / 60; // fixed simulation step keeps the daily road identic
 /** Vertical space (px) reserved for the HUD, progress bar and page padding. */
 const CHROME_H = 84;
 const MAX_SCALE = 1.25;
+const FOG_FADE = 0.45; // seconds to fade Midnight Fog in and out
+const WARN_LEAD = 1.5; // seconds of notice before the next sector starts
+
+/** Shortens text with an ellipsis so it fits a pixel width. */
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxW: number) {
+  if (ctx.measureText(text).width <= maxW) return text;
+  let out = text;
+  while (out.length > 1 && ctx.measureText(`${out}…`).width > maxW) {
+    out = out.slice(0, -1);
+  }
+  return `${out}…`;
+}
 
 type ObstacleKind =
   'car' | 'truck' | 'cone' | 'police' | 'barrier' | 'bike' | 'van';
@@ -373,7 +385,8 @@ function drawPlayerCar(
   y: number,
   w: number,
   h: number,
-  tilt: number
+  tilt: number,
+  rim = 0
 ) {
   ctx.save();
   ctx.translate(x, y);
@@ -443,6 +456,13 @@ function drawPlayerCar(
   ctx.fillRect(-w / 2 + 4, h / 2 - 3, 7, 3);
   ctx.fillRect(w / 2 - 11, h / 2 - 3, 7, 3);
   ctx.restore();
+
+  if (rim > 0) {
+    ctx.strokeStyle = `rgba(253, 224, 71, ${Math.min(1, rim)})`;
+    ctx.lineWidth = 3;
+    drawRoundedRect(ctx, -w / 2 - 1.5, -h / 2 - 1.5, w + 3, h + 3, 11);
+    ctx.stroke();
+  }
 
   ctx.restore();
 }
@@ -796,6 +816,7 @@ export const Game = () => {
   const [phase, setPhase] = useState<'ready' | 'playing' | 'ended'>('ready');
   const [runKey, setRunKey] = useState(0);
   const [volume, setVolume] = useState<VolumeLevel>('full');
+  const [steer, setSteer] = useState<'left' | 'right' | null>(null);
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const [hud, setHud] = useState({
     score: 0,
@@ -950,6 +971,7 @@ export const Game = () => {
 
         void telemetry.startJourney().catch(() => {});
         keysRef.current = { left: false, right: false };
+        setSteer(null);
         setHud({
           score: 0,
           sectorIndex: 0,
@@ -1011,14 +1033,9 @@ export const Game = () => {
     };
   }, [phase, mode, startRun]);
 
-  const finishRun = useCallback(
+  /** Saves the run right away, so closing the tab during the end beat never loses a score. */
+  const submitRun = useCallback(
     async (result: RunSummary) => {
-      soundRef.current.stopMusic();
-      keysRef.current = { left: false, right: false };
-      setSummary(result);
-      setPhase('ended');
-      setShareStatus('idle');
-
       const journeyId = telemetry.getActiveJourneyId?.() ?? '';
 
       try {
@@ -1071,6 +1088,14 @@ export const Game = () => {
     },
     [refreshLeaderboard]
   );
+
+  /** Shows the end card once the crash or finish beat has played. */
+  const showEndCard = useCallback((result: RunSummary) => {
+    setSummary(result);
+    setPhase('ended');
+    setShareStatus('idle');
+    setSteer(null);
+  }, []);
 
   // Start-line grid preview
   useEffect(() => {
@@ -1129,6 +1154,17 @@ export const Game = () => {
 
     let cancelled = false;
     let ended = false;
+    // Crash / finish beat: the sim is stopped but the loop keeps drawing until the end card shows.
+    type Outro = {
+      result: RunSummary;
+      kind: 'crash' | 'finish';
+      t: number;
+      dur: number;
+    };
+    const fx: { outro: Outro | null } = { outro: null };
+    const CRASH_BEAT = 0.55;
+    const FINISH_BEAT = 0.5;
+    const HIT_STOP = 0.08;
     const sectors = sectorsRef.current;
     const scoreMult = ruleRef.current.scoreMult;
     const pace = ruleRef.current.pace;
@@ -1161,6 +1197,7 @@ export const Game = () => {
     let bannerText = '';
     let bannerAlpha = 0;
     let shakeTimer = 0;
+    let rimFlash = 0; // golden rim on the car after a DRIFT combo near-miss
 
     const obstacles: Obstacle[] = [];
     const floats: FloatingText[] = [];
@@ -1457,12 +1494,46 @@ export const Game = () => {
       }
     };
 
+    const endRun = (result: RunSummary, kind: Outro['kind']) => {
+      ended = true;
+      soundRef.current.stopMusic();
+      keysRef.current = { left: false, right: false };
+      fx.outro = {
+        result,
+        kind,
+        t: 0,
+        dur: kind === 'crash' ? CRASH_BEAT : FINISH_BEAT,
+      };
+      void submitRun(result);
+    };
+
+    /** Advances visual-only effects (shake, floating text, sparks). */
+    const advanceFx = (dt: number) => {
+      if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
+      if (rimFlash > 0) rimFlash = Math.max(0, rimFlash - dt * 4);
+
+      for (let i = floats.length - 1; i >= 0; i--) {
+        const f = floats[i]!;
+        f.y -= 48 * dt;
+        f.alpha -= 1.4 * dt;
+        if (f.alpha <= 0) floats.splice(i, 1);
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i]!;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.life -= dt;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+    };
+
     const triggerCrashBurst = (cx: number, cy: number) => {
       soundRef.current.playCrash();
-      shakeTimer = 0.28;
+      shakeTimer = 0.4;
       const sparkColors = ['#ff4500', '#facc15', '#fb923c', '#ffffff'];
-      for (let i = 0; i < 26; i++) {
-        const angle = (Math.PI * 2 * i) / 26 + Math.random() * 0.3;
+      for (let i = 0; i < 34; i++) {
+        const angle = (Math.PI * 2 * i) / 34 + Math.random() * 0.3;
         const speed = 70 + Math.random() * 210;
         const life = 0.45 + Math.random() * 0.25;
         particles.push({
@@ -1480,26 +1551,27 @@ export const Game = () => {
 
     const simulate = (dt: number) => {
       elapsed += dt;
-      if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
       if (comboTimer > 0) {
         comboTimer = Math.max(0, comboTimer - dt);
         if (comboTimer === 0) nearMissCombo = 0;
       }
 
       if (mode === 'daily' && elapsed >= DAILY_DURATION) {
-        ended = true;
         soundRef.current.playSectorUp();
         void telemetry.progress({ progress: 1 }).catch(() => {});
         const icons = sectors.map((s) => HAZARD_ICON[s.hazard]).join('') + '🏁';
-        void finishRun({
-          mode: 'daily',
-          score: Math.round(score + FINISH_BONUS * scoreMult),
-          sectorsCleared: sectors.length,
-          nearMisses,
-          survived: true,
-          sectorIcons: icons,
-          elapsedSec: Math.round(elapsed),
-        });
+        endRun(
+          {
+            mode: 'daily',
+            score: Math.round(score + FINISH_BONUS * scoreMult),
+            sectorsCleared: sectors.length,
+            nearMisses,
+            survived: true,
+            sectorIcons: icons,
+            elapsedSec: Math.round(elapsed),
+          },
+          'finish'
+        );
         return;
       }
 
@@ -1590,7 +1662,6 @@ export const Game = () => {
         const hitY = (o.h + playerH) * 0.43;
 
         if (dx < hitX && dy < hitY) {
-          ended = true;
           triggerCrashBurst(playerX, playerY);
           const cleared = Math.min(
             Math.floor(elapsed / SECTOR_DURATION),
@@ -1601,15 +1672,18 @@ export const Game = () => {
               .slice(0, Math.max(1, cleared + 1))
               .map((s) => HAZARD_ICON[s.hazard])
               .join('') + '💥';
-          void finishRun({
-            mode,
-            score: Math.round(score),
-            sectorsCleared: cleared,
-            nearMisses,
-            survived: false,
-            sectorIcons: icons,
-            elapsedSec: Math.round(elapsed),
-          });
+          endRun(
+            {
+              mode,
+              score: Math.round(score),
+              sectorsCleared: cleared,
+              nearMisses,
+              survived: false,
+              sectorIcons: icons,
+              elapsedSec: Math.round(elapsed),
+            },
+            'crash'
+          );
           return;
         }
 
@@ -1624,6 +1698,7 @@ export const Game = () => {
           nearMisses += 1;
           nearMissCombo = Math.min(MAX_COMBO, nearMissCombo + 1);
           comboTimer = 3.5;
+          if (nearMissCombo >= 2) rimFlash = 1;
           const bonus = Math.round(NEAR_MISS_BASE * nearMissCombo * scoreMult);
           score += bonus;
           soundRef.current.playNearMiss(nearMissCombo);
@@ -1645,20 +1720,7 @@ export const Game = () => {
         }
       }
 
-      for (let i = floats.length - 1; i >= 0; i--) {
-        const f = floats[i]!;
-        f.y -= 48 * dt;
-        f.alpha -= 1.4 * dt;
-        if (f.alpha <= 0) floats.splice(i, 1);
-      }
-
-      for (let i = particles.length - 1; i >= 0; i--) {
-        const p = particles[i]!;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.life -= dt;
-        if (p.life <= 0) particles.splice(i, 1);
-      }
+      advanceFx(dt);
     };
 
     const step = (now: number) => {
@@ -1671,10 +1733,32 @@ export const Game = () => {
         simulate(FIXED_STEP);
         accumulator -= FIXED_STEP;
       }
-      if (ended) return;
+      const outro = fx.outro;
+      if (outro) {
+        outro.t += frameDt;
+        // Crash: freeze the world briefly (hit-stop), then ease from slow-mo back toward speed.
+        const worldScale =
+          outro.kind === 'finish'
+            ? 1
+            : outro.t < HIT_STOP
+              ? 0
+              : 0.15 +
+                0.5 *
+                  Math.min(1, (outro.t - HIT_STOP) / (outro.dur - HIT_STOP));
+        advanceFx(frameDt * (outro.kind === 'crash' ? 0.6 : 1));
+        for (const o of obstacles) o.y += o.speed * frameDt * worldScale;
+        roadOffset = (roadOffset + 340 * speedMult * frameDt * worldScale) % 44;
+        if (outro.kind === 'finish') elapsed += frameDt;
+        if (outro.t >= outro.dur) {
+          showEndCard(outro.result);
+          return;
+        }
+      } else if (ended) {
+        return;
+      }
 
       hudTimer += frameDt;
-      if (hudTimer >= 0.1) {
+      if (!outro && hudTimer >= 0.1) {
         hudTimer = 0;
         setHud({
           score: Math.round(score),
@@ -1743,6 +1827,29 @@ export const Game = () => {
       }
       ctx.setLineDash([]);
 
+      // Checkered finish line scrolls down the road through the last 1.2s of Sector 5.
+      if (mode === 'daily') {
+        const toFinish = DAILY_DURATION - elapsed;
+        if (toFinish < 1.25) {
+          const lineY = playerY - toFinish * 340 * speedMult;
+          if (lineY > -30 && lineY < CANVAS_H + 30) {
+            const sq = 12;
+            const cols = Math.floor(ROAD_W / sq);
+            for (let row = 0; row < 2; row++) {
+              for (let col = 0; col < cols; col++) {
+                ctx.fillStyle = (row + col) % 2 === 0 ? '#f8fafc' : '#0f172a';
+                ctx.fillRect(
+                  ROAD_LEFT + col * sq,
+                  lineY - sq + row * sq,
+                  sq,
+                  sq
+                );
+              }
+            }
+          }
+        }
+      }
+
       for (const o of obstacles) {
         switch (o.kind) {
           case 'cone':
@@ -1780,9 +1887,31 @@ export const Game = () => {
       }
 
       const tilt = (vx / maxSpeed) * (isIce ? 0.3 : 0.18);
-      drawPlayerCar(ctx, playerX, playerY, playerW, playerH, tilt);
+      drawPlayerCar(ctx, playerX, playerY, playerW, playerH, tilt, rimFlash);
+      if (outro?.kind === 'crash' && Math.floor(outro.t * 18) % 2 === 0) {
+        ctx.save();
+        ctx.translate(playerX, playerY);
+        ctx.rotate(tilt);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+        drawRoundedRect(ctx, -playerW / 2, -playerH / 2, playerW, playerH, 10);
+        ctx.fill();
+        ctx.restore();
+      }
 
+      // Fog fades in over FOG_FADE after entering a fog sector and out after leaving it.
+      const timeInSector = elapsed - rawIndex * SECTOR_DURATION;
+      let fogAlpha = 0;
       if (sector.hazard === 'fog') {
+        fogAlpha = Math.min(1, timeInSector / FOG_FADE);
+      } else if (
+        rawIndex > 0 &&
+        getSectorAt((rawIndex - 1) * SECTOR_DURATION).sector.hazard === 'fog'
+      ) {
+        fogAlpha = Math.max(0, 1 - timeInSector / FOG_FADE);
+      }
+      if (fogAlpha > 0) {
+        ctx.save();
+        ctx.globalAlpha = fogAlpha;
         const grad = ctx.createRadialGradient(
           playerX,
           playerY - 60,
@@ -1796,6 +1925,7 @@ export const Game = () => {
         grad.addColorStop(1, 'rgba(9, 10, 18, 0.95)');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+        ctx.restore();
       }
 
       if (bannerAlpha > 0) {
@@ -1810,6 +1940,51 @@ export const Game = () => {
         ctx.fillStyle = '#ffedd5';
         ctx.textAlign = 'center';
         ctx.fillText(bannerText, CANVAS_W / 2, 107);
+        ctx.restore();
+      }
+
+      // Pre-warning: shows what the next sector is (and who added it) for the last WARN_LEAD seconds.
+      const toNext = (rawIndex + 1) * SECTOR_DURATION - elapsed;
+      const hasNext = mode === 'endless' || rawIndex < sectors.length - 1;
+      if (!outro && hasNext && toNext > 0 && toNext <= WARN_LEAD) {
+        const next = getSectorAt((rawIndex + 1) * SECTOR_DURATION).sector;
+        const warnAlpha = Math.min(
+          1,
+          (WARN_LEAD - toNext) / 0.2,
+          toNext / 0.15
+        );
+        const bx = ROAD_LEFT + 6;
+        const bw = ROAD_W - 12;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, warnAlpha);
+        ctx.fillStyle = '#0d0f14';
+        ctx.fillRect(bx, 126, bw, 28);
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx + 0.5, 126.5, bw - 1, 27);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(bx, 126, 4, 28);
+        ctx.font = '800 12px system-ui, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#fef3c7';
+        const text = `NEXT: ${HAZARD_ICON[next.hazard]} ${next.label.toUpperCase()}${
+          next.addedBy ? ` · u/${next.addedBy}` : ''
+        }`;
+        ctx.fillText(fitText(ctx, text, bw - 18), bx + 11, 141);
+        ctx.restore();
+      }
+
+      if (outro?.kind === 'finish') {
+        const k = Math.max(0, 1 - outro.t / outro.dur);
+        ctx.fillStyle = `rgba(255, 255, 255, ${0.5 * k})`;
+        ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, k * 1.6);
+        ctx.font = 'italic 900 22px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffedd5';
+        ctx.fillText('CHECKERED FLAG', CANVAS_W / 2, 150);
         ctx.restore();
       }
 
@@ -1829,7 +2004,7 @@ export const Game = () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
     };
-  }, [phase, mode, runKey, finishRun]);
+  }, [phase, mode, runKey, submitRun, showEndCard]);
 
   // Full -> Low -> Muted -> Full
   const cycleVolume = () => {
@@ -1887,19 +2062,19 @@ export const Game = () => {
   const stageH = Math.floor(CANVAS_H * scale);
 
   return (
-    <div className="flex flex-col items-center justify-center h-dvh overflow-hidden bg-[#07080f] text-zinc-100 p-2 select-none">
+    <div className="flex flex-col items-center justify-center h-dvh overflow-hidden bg-[#0d0f14] text-zinc-100 p-2 select-none">
       {/* Sleek Arcade Top HUD */}
       <div
-        className="flex items-center justify-between text-xs font-mono mb-1.5 px-2 py-1.5 rounded-lg bg-[#111322]/90 border border-orange-500/20 shadow-[0_0_15px_rgba(249,115,22,0.08)]"
+        className="flex items-center justify-between text-xs font-mono mb-1.5 px-2 py-1.5 rounded-sm bg-[#141720] border border-zinc-700 border-l-4 border-l-orange-500"
         style={{ width: stageW }}
       >
         <div className="flex items-center gap-1.5">
           <span className="text-[10px] text-zinc-300">PTS</span>
-          <span className="text-white font-black text-sm tracking-tight">
+          <span className="text-white font-black text-sm tracking-tight tabular-nums">
             {hud.score}
           </span>
           {hud.combo > 1 && (
-            <span className="px-1.5 py-0.5 rounded bg-yellow-500/20 border border-yellow-400/50 text-yellow-300 font-black text-[10px]">
+            <span className="px-1.5 py-0.5 rounded-sm bg-[#0d0f14] border border-amber-400 text-amber-300 font-black text-[10px] tabular-nums">
               🔥x{hud.combo}
             </span>
           )}
@@ -1915,7 +2090,7 @@ export const Game = () => {
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <span className="px-1.5 py-0.5 rounded bg-zinc-800/90 text-orange-300 font-bold text-[10px]">
+          <span className="px-1.5 py-0.5 rounded-sm bg-[#0d0f14] border border-zinc-700 text-orange-300 font-bold text-[10px] tabular-nums">
             {mode === 'daily' ? `S${hud.sectorIndex + 1}/5` : '∞'}
           </span>
           <button
@@ -1930,20 +2105,30 @@ export const Game = () => {
         </div>
       </div>
 
-      {/* Glowing Daily Progress Bar */}
-      <div
-        className="h-1.5 bg-zinc-900 rounded-full overflow-hidden mb-2 border border-zinc-800"
-        style={{ width: stageW }}
-      >
-        <div
-          className="h-full bg-gradient-to-r from-orange-600 via-orange-400 to-yellow-300 shadow-[0_0_10px_rgba(249,115,22,0.8)] transition-all duration-100"
-          style={{ width: `${hud.progressPct}%` }}
-        />
+      {/* Sector progress: one segment per sector */}
+      <div className="flex gap-0.5 mb-2" style={{ width: stageW }} aria-hidden>
+        {Array.from({ length: 5 }, (_, i) => {
+          const fill = Math.max(
+            0,
+            Math.min(1, (hud.progressPct / 100) * 5 - i)
+          );
+          return (
+            <div
+              key={i}
+              className="h-1.5 flex-1 bg-[#141720] border border-zinc-700 overflow-hidden"
+            >
+              <div
+                className="h-full bg-orange-500"
+                style={{ width: `${fill * 100}%` }}
+              />
+            </div>
+          );
+        })}
       </div>
 
       {/* Stage: the 360x560 game is scaled as a unit so overlays always fit */}
       <div
-        className="relative rounded-xl overflow-hidden border border-orange-500/35 shadow-[0_0_30px_rgba(249,115,22,0.16)]"
+        className="relative rounded-md overflow-hidden border border-zinc-700"
         style={{ width: stageW, height: stageH }}
       >
         <div
@@ -1970,14 +2155,50 @@ export const Game = () => {
               const isLeft = e.clientX - rect.left < rect.width / 2;
               keysRef.current.left = isLeft;
               keysRef.current.right = !isLeft;
+              setSteer(isLeft ? 'left' : 'right');
             }}
             onPointerUp={() => {
               keysRef.current = { left: false, right: false };
+              setSteer(null);
             }}
             onPointerLeave={() => {
               keysRef.current = { left: false, right: false };
+              setSteer(null);
+            }}
+            onPointerCancel={() => {
+              keysRef.current = { left: false, right: false };
+              setSteer(null);
             }}
           />
+
+          {steer && phase === 'playing' && (
+            <div
+              className={`absolute top-0 bottom-0 w-16 pointer-events-none flex items-center ${
+                steer === 'left'
+                  ? 'left-0 justify-start pl-2 bg-gradient-to-r from-white/15 to-transparent'
+                  : 'right-0 justify-end pr-2 bg-gradient-to-l from-white/15 to-transparent'
+              }`}
+              aria-hidden
+            >
+              <svg
+                width="28"
+                height="56"
+                viewBox="0 0 28 56"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="text-white/60"
+              >
+                <polyline
+                  points={
+                    steer === 'left' ? '20,8 8,28 20,48' : '8,8 20,28 8,48'
+                  }
+                />
+              </svg>
+            </div>
+          )}
 
           {isPractice && (
             <div className="absolute top-1.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-amber-400 text-[10px] font-black tracking-widest text-black whitespace-nowrap pointer-events-none">
@@ -2003,10 +2224,10 @@ export const Game = () => {
               }}
               className={`absolute inset-0 flex flex-col items-center justify-center pb-24 ${roadReady ? 'cursor-pointer' : 'cursor-wait'}`}
             >
-              <div className="text-4xl font-black italic tracking-tight text-white drop-shadow-[0_0_14px_rgba(249,115,22,0.95)] mb-4">
+              <div className="text-4xl font-black italic tracking-tight text-white mb-4">
                 DAILY <span className="text-orange-400">DR1FT</span>
               </div>
-              <div className="px-5 py-2.5 rounded-xl bg-[#090a12]/90 border border-orange-500/75 shadow-[0_0_24px_rgba(249,115,22,0.35)] text-center">
+              <div className="px-5 py-2.5 rounded-md bg-[#0d0f14] border border-orange-500 text-center">
                 <div className="text-sm font-black tracking-wider text-white">
                   {roadReady
                     ? 'CLICK ANYWHERE TO LAUNCH'
@@ -2019,13 +2240,17 @@ export const Game = () => {
             </div>
           )}
 
-          {/* Glassmorphic Arcade End Screen */}
+          {/* End screen: matte timing-board card */}
           {phase === 'ended' && summary && (
-            <div className="absolute inset-0 bg-[#07080f]/92 backdrop-blur-md flex flex-col items-center justify-center p-4 pt-8 text-center">
+            <div className="absolute inset-0 bg-[#0d0f14]/95 flex flex-col items-center justify-center p-4 pt-8 text-center">
+              <div className="absolute top-0 inset-x-0 flex h-1" aria-hidden>
+                <span className="flex-1 bg-orange-500" />
+                <span className="w-10 bg-amber-400" />
+              </div>
               <div className="text-xs font-mono font-bold uppercase tracking-widest text-orange-400 mb-0.5">
                 {summary.survived ? '🏁 CHECKERED FLAG!' : '💥 WRECKED'}
               </div>
-              <h2 className="text-4xl font-black italic text-white drop-shadow-[0_0_12px_rgba(249,115,22,0.5)] mb-0.5">
+              <h2 className="text-4xl font-black italic text-white tabular-nums mb-0.5">
                 {summary.score}{' '}
                 <span className="text-lg text-orange-400 not-italic">PTS</span>
               </h2>
@@ -2034,30 +2259,30 @@ export const Game = () => {
               </div>
 
               <div className="grid grid-cols-3 gap-2 w-full mb-3 text-xs font-mono">
-                <div className="bg-[#121424]/90 border border-zinc-800 rounded-lg p-1.5">
+                <div className="bg-[#141720] border border-zinc-700 rounded-sm p-1.5">
                   <div className="text-zinc-300 text-[10px]">SECTORS</div>
-                  <div className="text-white font-bold text-sm">
+                  <div className="text-white font-bold text-sm tabular-nums">
                     {summary.mode === 'daily'
                       ? `${summary.sectorsCleared}/5`
                       : summary.sectorsCleared}
                   </div>
                 </div>
-                <div className="bg-[#121424]/90 border border-zinc-800 rounded-lg p-1.5">
+                <div className="bg-[#141720] border border-zinc-700 rounded-sm p-1.5">
                   <div className="text-zinc-300 text-[10px]">NEAR MISS</div>
-                  <div className="text-yellow-400 font-bold text-sm">
+                  <div className="text-amber-300 font-bold text-sm tabular-nums">
                     {summary.nearMisses}
                   </div>
                 </div>
-                <div className="bg-[#121424]/90 border border-zinc-800 rounded-lg p-1.5">
+                <div className="bg-[#141720] border border-zinc-700 rounded-sm p-1.5">
                   <div className="text-zinc-300 text-[10px]">STREAK</div>
-                  <div className="text-orange-400 font-bold text-sm">
+                  <div className="text-orange-400 font-bold text-sm tabular-nums">
                     {isPractice ? '—' : `🔥 ${dailyState?.userStreak ?? 1}d`}
                   </div>
                 </div>
               </div>
 
               {leaderboard.length > 0 && (
-                <div className="w-full bg-[#121424]/90 border border-orange-500/20 rounded-lg p-2.5 mb-3 text-left font-mono text-[11px]">
+                <div className="w-full bg-[#141720] border border-zinc-700 rounded-sm p-2.5 mb-3 text-left font-mono text-[11px]">
                   <div className="flex items-center justify-between text-zinc-300 mb-1.5">
                     <span className="font-bold">
                       {isPractice
@@ -2065,33 +2290,56 @@ export const Game = () => {
                         : 'TODAY’S TOP DRIVERS'}
                     </span>
                     {userRank && (
-                      <span className="text-orange-400 font-bold">
+                      <span className="text-orange-400 font-bold tabular-nums">
                         YOU #{userRank}
                       </span>
                     )}
                   </div>
-                  {leaderboard.slice(0, 5).map((entry, idx) => (
-                    <div
-                      key={`${entry.username}-${idx}`}
-                      className="flex items-center justify-between py-0.5 text-zinc-200"
-                    >
-                      <span className="truncate">
-                        <span className="mr-1.5">
-                          {idx === 0
-                            ? '🥇'
-                            : idx === 1
-                              ? '🥈'
-                              : idx === 2
-                                ? '🥉'
-                                : `${idx + 1}.`}
+                  {leaderboard.slice(0, 5).map((entry, idx) => {
+                    const isMe = entry.username === dailyState?.username;
+                    return (
+                      <div
+                        key={`${entry.username}-${idx}`}
+                        className={`flex items-center justify-between py-0.5 px-1.5 border-l-2 ${
+                          isMe
+                            ? 'bg-orange-500/20 border-orange-400 text-white font-bold'
+                            : 'border-transparent text-zinc-200'
+                        }`}
+                      >
+                        <span className="truncate">
+                          <span className="mr-1.5 tabular-nums">
+                            {idx === 0
+                              ? '🥇'
+                              : idx === 1
+                                ? '🥈'
+                                : idx === 2
+                                  ? '🥉'
+                                  : `${idx + 1}.`}
+                          </span>
+                          u/{entry.username}
+                          {isMe ? ' (you)' : ''}
                         </span>
-                        u/{entry.username}
-                      </span>
-                      <span className="font-bold text-white ml-2">
-                        {entry.score}
-                      </span>
-                    </div>
-                  ))}
+                        <span className="font-bold text-white ml-2 tabular-nums">
+                          {entry.score}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {userRank !== null &&
+                    userRank > 5 &&
+                    dailyState?.bestDailyScore != null && (
+                      <div className="flex items-center justify-between py-0.5 px-1.5 mt-0.5 border-l-2 bg-orange-500/20 border-orange-400 text-white font-bold">
+                        <span className="truncate">
+                          <span className="mr-1.5 tabular-nums">
+                            {userRank}.
+                          </span>
+                          u/{dailyState.username} (you)
+                        </span>
+                        <span className="ml-2 tabular-nums">
+                          {dailyState.bestDailyScore}
+                        </span>
+                      </div>
+                    )}
                 </div>
               )}
 
@@ -2102,7 +2350,7 @@ export const Game = () => {
                     disabled={
                       shareStatus === 'sharing' || shareStatus === 'shared'
                     }
-                    className="w-full py-2.5 rounded-lg bg-gradient-to-r from-orange-600 to-amber-500 hover:from-orange-500 hover:to-amber-400 disabled:from-emerald-700 disabled:to-emerald-600 text-white font-black tracking-wide text-sm cursor-pointer shadow-[0_0_16px_rgba(249,115,22,0.35)] transition-all"
+                    className="w-full py-3 rounded-sm bg-orange-500 hover:bg-orange-400 disabled:bg-emerald-700 disabled:text-white text-black font-black tracking-wide text-sm cursor-pointer transition-colors"
                   >
                     {shareStatus === 'shared'
                       ? '✓ Posted to Score Thread!'
@@ -2117,7 +2365,7 @@ export const Game = () => {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     onClick={() => void startRun('daily', true)}
-                    className="py-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-white font-semibold text-xs cursor-pointer border border-zinc-700"
+                    className="py-2 rounded-sm bg-[#141720] hover:border-orange-400 text-white font-semibold text-xs cursor-pointer border border-zinc-600"
                   >
                     {isPractice
                       ? 'Retry Practice (Space)'
@@ -2125,7 +2373,7 @@ export const Game = () => {
                   </button>
                   <button
                     onClick={() => void startRun('endless', false)}
-                    className="py-2 rounded-lg bg-zinc-800/90 hover:bg-zinc-700 text-orange-300 font-semibold text-xs cursor-pointer border border-zinc-700"
+                    className="py-2 rounded-sm bg-[#141720] hover:border-orange-400 text-orange-300 font-semibold text-xs cursor-pointer border border-zinc-600"
                   >
                     Endless Mode ∞
                   </button>
@@ -2134,7 +2382,7 @@ export const Game = () => {
                 <button
                   onClick={handleSubscribe}
                   disabled={subStatus === 'done'}
-                  className="w-full py-2 rounded-lg border border-zinc-700 hover:border-orange-500/50 text-zinc-200 text-xs cursor-pointer"
+                  className="w-full pt-2 mt-0.5 border-t border-zinc-800 text-zinc-300 hover:text-white text-[11px] cursor-pointer"
                 >
                   {subStatus === 'done'
                     ? '✓ Subscribed for Daily Runs'
