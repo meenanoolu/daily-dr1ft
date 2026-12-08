@@ -72,37 +72,36 @@ export const ArchiveModal = ({ onClose }: ArchiveModalProps) => {
             const isToday = entry.dateKey === todayKey;
             return (
               <li key={entry.postId}>
-                <button
-                  type="button"
-                  onClick={() => (isCurrent ? onClose() : openEntry(entry))}
-                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-sm border text-left cursor-pointer ${
+                <div
+                  className={`flex items-center justify-between gap-2 pl-3 pr-1.5 py-[3px] rounded-lg border ${
                     isCurrent
                       ? 'bg-orange-500/15 border-orange-400'
-                      : 'bg-[#141720] border-zinc-700 hover:border-orange-400'
+                      : 'bg-[#141720] border-[#2a3142]'
                   }`}
                 >
-                  <span className="flex items-baseline gap-2 min-w-0">
-                    <span className="w-[74px] shrink-0 text-xs font-bold text-white tabular-nums">
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className="w-[78px] shrink-0 text-xs font-bold text-white tabular-nums">
                       {formatDay(entry.dateKey)}
                     </span>
-                    <span className="text-[10px] font-mono uppercase tracking-wider text-amber-300 truncate">
+                    <span className="px-1.5 py-[1px] rounded-md bg-[#0d0f14] border border-[#2a3142] text-[9.5px] font-mono uppercase tracking-wider text-amber-300 truncate">
                       {entry.modifier}
                     </span>
                   </span>
-                  <span
-                    className={`shrink-0 text-[10px] font-black tracking-wider ${
-                      isCurrent ? 'text-orange-400' : 'text-zinc-300'
-                    }`}
-                  >
-                    {isCurrent
-                      ? isToday
-                        ? 'TODAY'
-                        : 'YOU ARE HERE'
-                      : isToday
-                        ? 'TODAY →'
-                        : 'PRACTICE →'}
-                  </span>
-                </button>
+                  {isCurrent ? (
+                    <span className="shrink-0 px-2.5 h-[22px] inline-flex items-center text-[10px] font-black tracking-wider text-orange-300">
+                      {isToday ? 'TODAY' : 'YOU ARE HERE'}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openEntry(entry)}
+                      aria-label={`Play ${formatDay(entry.dateKey)}`}
+                      className="shrink-0 h-[22px] px-3 rounded-full bg-[#ff6b00] text-black text-[11px] font-black hover:brightness-110 active:scale-95 transition cursor-pointer"
+                    >
+                      {isToday ? 'Play today' : 'Play'}
+                    </button>
+                  )}
+                </div>
               </li>
             );
           })}

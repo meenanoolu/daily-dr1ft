@@ -20,7 +20,7 @@ export const Avatar = ({ username, url, size = 18 }: AvatarProps) => {
         loading="lazy"
         referrerPolicy="no-referrer"
         onError={() => setFailed(true)}
-        className="shrink-0 rounded-sm bg-[#0d0f14] border border-zinc-700 object-cover object-top"
+        className={`shrink-0 ${size >= 48 ? 'rounded-full' : 'rounded-md'} bg-[#0d0f14] border border-zinc-700 object-cover object-top`}
         style={{ width: size, height: size }}
       />
     );
@@ -29,7 +29,7 @@ export const Avatar = ({ username, url, size = 18 }: AvatarProps) => {
   return (
     <span
       aria-hidden
-      className="shrink-0 inline-flex items-center justify-center rounded-sm bg-[#0d0f14] border border-zinc-700 text-zinc-200 font-black"
+      className={`shrink-0 inline-flex items-center justify-center ${size >= 48 ? 'rounded-full' : 'rounded-md'} bg-[#0d0f14] border border-zinc-700 text-zinc-200 font-black`}
       style={{
         width: size,
         height: size,

@@ -20,7 +20,7 @@ const TABS: Tab[] = ['everyone', 'me'];
 type StatCellProps = { label: string; value: string };
 
 const StatCell = ({ label, value }: StatCellProps) => (
-  <div className="bg-[#141720] border border-zinc-700 rounded-sm px-2 py-1.5">
+  <div className="bg-[#141720] border border-[#2a3142] rounded-lg px-3 py-2">
     <div className="text-[10px] font-mono uppercase tracking-wider text-zinc-300">
       {label}
     </div>
@@ -68,8 +68,8 @@ export const ScoresModal = ({
     };
   }, []);
 
-  const inTopList =
-    board !== null && board.top.some((row) => row.username === username);
+  const shown = board === null ? [] : board.top.slice(0, 7);
+  const inTopList = shown.some((row) => row.username === username);
   const stats = me?.stats ?? null;
 
   return (
@@ -111,23 +111,23 @@ export const ScoresModal = ({
               No runs yet. Be the first driver of the day.
             </div>
           )}
-          {board !== null &&
-            board.top.map((row, idx) => (
+          <div className="flex flex-col gap-1">
+            {shown.map((row, idx) => (
               <LeaderRow
                 key={`${row.username}-${idx}`}
                 rank={idx + 1}
                 row={row}
                 isMe={row.username === username}
+                card
               />
             ))}
-          {board !== null && board.me && board.rank && !inTopList && (
-            <>
-              <div className="text-center text-zinc-500 leading-none py-0.5">
-                ⋮
-              </div>
-              <LeaderRow rank={board.rank} row={board.me} isMe />
-            </>
-          )}
+            {board !== null && board.me && board.rank && !inTopList && (
+              <>
+                <div className="text-center text-zinc-500 leading-none">⋮</div>
+                <LeaderRow rank={board.rank} row={board.me} isMe card />
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -139,20 +139,22 @@ export const ScoresModal = ({
             </div>
           ) : (
             <>
-              <div className="flex items-center gap-3 mb-3">
-                <Avatar
-                  username={me?.username ?? username}
-                  url={me?.snoovatarUrl ?? null}
-                  size={48}
-                />
-                <div className="min-w-0">
-                  <div className="text-sm font-black text-white truncate">
-                    u/{me?.username ?? username}
-                  </div>
-                  <div className="text-[11px] font-mono text-amber-300 tabular-nums">
-                    🔥 {stats.currentStreak}d streak · best {stats.bestStreak}d
-                  </div>
+              <div className="flex flex-col items-center text-center mb-4 mt-1">
+                <span className="rounded-full p-[3px] bg-gradient-to-b from-orange-500 to-amber-400">
+                  <span className="block rounded-full bg-[#0d0f14] p-[3px]">
+                    <Avatar
+                      username={me?.username ?? username}
+                      url={me?.snoovatarUrl ?? null}
+                      size={62}
+                    />
+                  </span>
+                </span>
+                <div className="mt-2 text-base font-black text-white truncate max-w-full">
+                  u/{me?.username ?? username}
                 </div>
+                <span className="mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-400/10 border border-amber-400/60 text-[11px] font-bold text-amber-300 tabular-nums">
+                  🔥 {stats.currentStreak}d streak · best {stats.bestStreak}d
+                </span>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <StatCell
