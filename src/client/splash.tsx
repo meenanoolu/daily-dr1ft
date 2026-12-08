@@ -26,11 +26,13 @@ function gaugePosition(pace: number): number {
 type StatTileProps = { label: string; value: string };
 
 const StatTile = ({ label, value }: StatTileProps) => (
-  <div className="flex items-baseline justify-between gap-2 px-2 py-1 bg-[#141720] border border-zinc-700 rounded-sm">
-    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-300">
+  <div className="flex flex-col items-center justify-center px-2 py-1.5 bg-[#181d29] border border-[#2a3142] rounded-lg">
+    <span className="text-[21px] leading-none font-black text-white tabular-nums">
+      {value}
+    </span>
+    <span className="mt-1 text-[10px] font-mono uppercase tracking-wider text-zinc-400">
       {label}
     </span>
-    <span className="text-sm font-black text-white tabular-nums">{value}</span>
   </div>
 );
 
@@ -82,7 +84,7 @@ export const Splash = () => {
       : 'DRIVE TODAY’S RUN →';
 
   return (
-    <div className="flex flex-col justify-between h-dvh overflow-hidden bg-[#0d0f14] text-zinc-100 px-3 py-2 select-none">
+    <div className="flex flex-col justify-evenly gap-1.5 h-dvh overflow-hidden bg-[#0d0f14] text-zinc-100 px-3 py-2 select-none">
       {/* Timing-tower header: date + streak on the left, Join on the right */}
       <div className="flex items-center justify-between gap-2 text-[11px] font-mono tracking-wider text-zinc-300">
         <div className="flex items-center gap-1.5 min-w-0">
@@ -111,7 +113,7 @@ export const Splash = () => {
 
       {/* Hero */}
       <div className="flex flex-col items-center text-center min-h-0">
-        <h1 className="text-3xl sm:text-4xl font-black italic tracking-tight text-white leading-none">
+        <h1 className="text-[32px] sm:text-4xl font-black italic tracking-tight text-white leading-none">
           DAILY <span className="text-orange-500">DR1FT</span>
         </h1>
         <p className="text-xs text-zinc-300 mt-1 max-w-sm leading-snug">
@@ -147,7 +149,7 @@ export const Splash = () => {
         </div>
 
         {/* Telemetry bar: five sector segments, amber tick when a commenter added it */}
-        <div className="grid grid-cols-5 gap-px mt-2 w-full max-w-sm bg-zinc-700 border border-zinc-700">
+        <div className="grid grid-cols-5 gap-px mt-2 w-full max-w-sm bg-[#2a3142] border border-[#2a3142] rounded-lg overflow-hidden">
           {(state?.sectors ?? []).map((sector) => (
             <div
               key={sector.index}
@@ -179,14 +181,14 @@ export const Splash = () => {
       </div>
 
       {/* Primary CTA + live community stats */}
-      <div className="flex flex-col items-center gap-1.5">
+      <div className="flex flex-col items-center gap-2">
         <button
-          className="w-full max-w-xs py-2.5 px-6 rounded-md bg-orange-500 hover:bg-orange-400 active:bg-orange-600 text-black font-black text-base tracking-wide cursor-pointer transition-colors"
+          className="w-full max-w-sm py-2.5 px-6 rounded-lg bg-[#ff6b00] text-black font-black text-base tracking-wide cursor-pointer shadow-[0_3px_0_#b34700] hover:brightness-110 active:translate-y-[1px] active:shadow-[0_2px_0_#b34700] transition"
           onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
         >
           {ctaLabel}
         </button>
-        <div className="grid grid-cols-2 gap-1.5 w-full max-w-xs">
+        <div className="grid grid-cols-2 gap-2 w-full max-w-sm">
           <StatTile label="Runs Today" value={runs > 0 ? String(runs) : '—'} />
           <StatTile
             label="Avg Score"
