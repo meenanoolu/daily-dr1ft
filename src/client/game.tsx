@@ -877,6 +877,26 @@ function drawArcadeCone(ctx: CanvasRenderingContext2D, o: Obstacle) {
   ctx.restore();
 }
 
+type RollUpProps = { value: number; durationMs?: number };
+
+/** Counts from 0 up to `value` with an ease-out curve when it first appears. */
+const RollUp = ({ value, durationMs = 450 }: RollUpProps) => {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    let raf = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setShown(Math.round(value * eased));
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [value, durationMs]);
+  return <>{shown}</>;
+};
+
 /** Full username, with a clean ellipsis only when it is longer than 20 characters. */
 function attributionName(name: string): string {
   return name.length > 20 ? `${name.slice(0, 19)}…` : name;
@@ -908,6 +928,8 @@ export const Game = () => {
   );
   const startingRef = useRef(false);
   const ghostRef = useRef<GhostRun | null>(null);
+  const bestRef = useRef<number | null>(null);
+  const [newBest, setNewBest] = useState(false);
   const practiceRef = useRef(false);
   const meRef = useRef('');
   const noticeTimerRef = useRef<number | null>(null);
@@ -992,6 +1014,7 @@ export const Game = () => {
   /** Applies a state response: practice flag, weekday rule and the seeded road. */
   const applyRoad = useCallback((data: DailyStateResponse) => {
     setDailyState(data);
+    bestRef.current = data.bestDailyScore ?? null;
     setIsPractice(Boolean(data.isPractice));
     ruleRef.current = getDailyRule(data.dateKey);
     ghostRef.current = data.ghost ?? null;
@@ -1149,6 +1172,16 @@ export const Game = () => {
         return;
       }
       if (
+        phase === 'ready' &&
+        roadReady &&
+        (e.key === ' ' || e.key === 'Enter')
+      ) {
+        e.preventDefault();
+        soundRef.current.unlock();
+        void startRun('daily', false);
+        return;
+      }
+      if (
         phase === 'playing' &&
         (e.key === 'p' || e.key === 'P' || e.key === 'Escape')
       ) {
@@ -1193,7 +1226,7 @@ export const Game = () => {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [phase, mode, startRun, modal, pauseGame, resumeGame]);
+  }, [phase, mode, startRun, modal, pauseGame, resumeGame, roadReady]);
 
   /** Saves the run right away, so closing the tab during the end beat never loses a score. */
   const submitRun = useCallback(
@@ -1254,6 +1287,14 @@ export const Game = () => {
 
   /** Shows the end card once the crash or finish beat has played. */
   const showEndCard = useCallback((result: RunSummary) => {
+    // NEW BEST: a real Daily run that beats today's previous personal best.
+    const prevBest = bestRef.current;
+    const counts = result.mode === 'daily' && !practiceRef.current;
+    setNewBest(counts && prevBest !== null && result.score > prevBest);
+    if (counts) {
+      bestRef.current =
+        prevBest === null ? result.score : Math.max(prevBest, result.score);
+    }
     setSummary(result);
     setPhase('ended');
     setShareStatus('idle');
@@ -1869,6 +1910,10 @@ export const Game = () => {
         const hitY = (o.h + playerH) * 0.43;
 
         if (dx < hitX && dy < hitY) {
+          // A near-miss popup created earlier in this same step must not flash on impact.
+          for (let f = floats.length - 1; f >= 0; f--) {
+            if (floats[f]!.alpha >= 1) floats.splice(f, 1);
+          }
           triggerCrashBurst(playerX, playerY);
           const cleared = Math.min(
             Math.floor(elapsed / SECTOR_DURATION),
@@ -2421,6 +2466,25 @@ export const Game = () => {
   const stageW = Math.floor(CANVAS_W * scale);
   const stageH = Math.floor(CANVAS_H * scale);
 
+  // With no medal (an early crash) Retry is the primary action so a first-time player goes
+  // straight back in. From Bronze up, sharing the score stays the primary action.
+  const retryFirst =
+    summary !== null &&
+    summary.mode === 'daily' &&
+    summary.medal !== undefined &&
+    summary.medal.tier === null;
+  const retryLabel = isPractice
+    ? 'Retry Practice (Space)'
+    : 'Retry Daily (Space)';
+  const shareLabel =
+    shareStatus === 'shared'
+      ? '✓ Posted to Score Thread!'
+      : shareStatus === 'sharing'
+        ? 'Posting...'
+        : shareStatus === 'error'
+          ? 'Retry Share Score'
+          : 'Share Score to Thread';
+
   return (
     <div className="flex flex-col items-center justify-center h-dvh overflow-hidden bg-[#0d0f14] text-zinc-100 p-2 select-none">
       {/* Top HUD: score left, sector name centre, sector pill + pause + sound right */}
@@ -2473,7 +2537,9 @@ export const Game = () => {
           return (
             <div
               key={i}
-              className="h-1.5 flex-1 bg-[#141720] border border-zinc-700 overflow-hidden"
+              className={`h-1.5 flex-1 bg-[#141720] border border-zinc-700 overflow-hidden ${
+                fill >= 1 && phase === 'playing' ? 'seg-cleared' : ''
+              }`}
             >
               <div
                 className="h-full bg-orange-500"
@@ -2590,7 +2656,7 @@ export const Game = () => {
               <div className="px-5 py-2.5 rounded-md bg-[#0d0f14] border border-orange-500 text-center">
                 <div className="text-sm font-black tracking-wider text-white">
                   {roadReady
-                    ? 'CLICK ANYWHERE TO LAUNCH'
+                    ? 'CLICK OR PRESS SPACE TO LAUNCH'
                     : 'LOADING TODAY’S ROAD…'}
                 </div>
                 <div className="text-[11px] font-mono text-orange-200 mt-0.5">
@@ -2611,7 +2677,7 @@ export const Game = () => {
                 {summary.survived ? '🏁 CHECKERED FLAG!' : '💥 WRECKED'}
               </div>
               <h2 className="text-4xl font-black italic text-white tabular-nums mb-0.5">
-                {summary.score}{' '}
+                <RollUp value={summary.score} />{' '}
                 <span className="text-lg text-orange-400 not-italic">PTS</span>
               </h2>
               <div className="text-base tracking-widest mb-1.5">
@@ -2620,7 +2686,14 @@ export const Game = () => {
 
               {summary.medal && (
                 <div className="flex items-center justify-center gap-2 mb-2.5 text-[11px] font-mono">
-                  <MedalBadge tier={summary.medal.tier} />
+                  <span className="medal-pop inline-flex">
+                    <MedalBadge tier={summary.medal.tier} />
+                  </span>
+                  {newBest && (
+                    <span className="new-best px-2 py-0.5 rounded-sm text-[10px] font-black tracking-wider text-black">
+                      NEW BEST
+                    </span>
+                  )}
                   <span className="text-zinc-300 tabular-nums">
                     {medalHint(summary.medal)}
                   </span>
@@ -2686,36 +2759,54 @@ export const Game = () => {
               )}
 
               <div className="flex flex-col gap-2 w-full">
-                {summary.mode === 'daily' && !isPractice && (
+                {retryFirst && (
+                  <button
+                    onClick={() => void startRun('daily', true)}
+                    className="w-full py-3 rounded-lg bg-[#ff6b00] text-black font-black tracking-wide text-sm cursor-pointer shadow-[0_3px_0_#b34700] hover:brightness-110 active:translate-y-[1px] transition"
+                  >
+                    {retryLabel}
+                  </button>
+                )}
+                {!retryFirst && summary.mode === 'daily' && !isPractice && (
                   <button
                     onClick={handleShareScore}
                     disabled={
                       shareStatus === 'sharing' || shareStatus === 'shared'
                     }
-                    className="w-full py-3 rounded-sm bg-orange-500 hover:bg-orange-400 disabled:bg-emerald-700 disabled:text-white text-black font-black tracking-wide text-sm cursor-pointer transition-colors"
+                    className="w-full py-3 rounded-lg bg-[#ff6b00] disabled:bg-emerald-700 disabled:shadow-none disabled:text-white text-black font-black tracking-wide text-sm cursor-pointer shadow-[0_3px_0_#b34700] hover:brightness-110 active:translate-y-[1px] transition"
                   >
-                    {shareStatus === 'shared'
-                      ? '✓ Posted to Score Thread!'
-                      : shareStatus === 'sharing'
-                        ? 'Posting...'
-                        : shareStatus === 'error'
-                          ? 'Retry Share Score'
-                          : 'Share Score to Thread'}
+                    {shareLabel}
                   </button>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    onClick={() => void startRun('daily', true)}
-                    className="py-2 rounded-sm bg-[#141720] hover:border-orange-400 text-white font-semibold text-xs cursor-pointer border border-zinc-600"
-                  >
-                    {isPractice
-                      ? 'Retry Practice (Space)'
-                      : 'Retry Daily (Space)'}
-                  </button>
+                <div
+                  className={`grid gap-2 ${
+                    retryFirst && isPractice ? 'grid-cols-1' : 'grid-cols-2'
+                  }`}
+                >
+                  {retryFirst ? (
+                    !isPractice && (
+                      <button
+                        onClick={handleShareScore}
+                        disabled={
+                          shareStatus === 'sharing' || shareStatus === 'shared'
+                        }
+                        className="py-2 rounded-lg bg-[#141720] hover:border-orange-400 disabled:bg-emerald-700 disabled:border-emerald-600 text-white font-semibold text-xs cursor-pointer border border-[#2a3142] active:scale-[0.98] transition"
+                      >
+                        {shareLabel}
+                      </button>
+                    )
+                  ) : (
+                    <button
+                      onClick={() => void startRun('daily', true)}
+                      className="py-2 rounded-lg bg-[#141720] hover:border-orange-400 text-white font-semibold text-xs cursor-pointer border border-[#2a3142] active:scale-[0.98] transition"
+                    >
+                      {retryLabel}
+                    </button>
+                  )}
                   <button
                     onClick={() => void startRun('endless', false)}
-                    className="py-2 rounded-sm bg-[#141720] hover:border-orange-400 text-orange-300 font-semibold text-xs cursor-pointer border border-zinc-600"
+                    className="py-2 rounded-lg bg-[#141720] hover:border-orange-400 text-orange-300 font-semibold text-xs cursor-pointer border border-[#2a3142] active:scale-[0.98] transition"
                   >
                     Endless Mode ∞
                   </button>
