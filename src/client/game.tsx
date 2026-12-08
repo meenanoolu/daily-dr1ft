@@ -22,6 +22,15 @@ import {
   NEAR_MISS_BASE,
   SECTOR_DURATION,
 } from '../shared/scoring';
+import type {
+  LeaderboardResponse,
+  LeaderboardRow,
+} from '../shared/types/profile';
+import { LeaderRow } from './components/LeaderRow';
+import { ArchiveModal } from './components/ArchiveModal';
+import { GuideModal } from './components/GuideModal';
+import { ScoresModal } from './components/ScoresModal';
+import { UtilityBar } from './components/UtilityBar';
 
 const CANVAS_W = 360;
 const CANVAS_H = 560;
@@ -35,6 +44,8 @@ const CHROME_H = 84;
 const MAX_SCALE = 1.25;
 const FOG_FADE = 0.45; // seconds to fade Midnight Fog in and out
 const WARN_LEAD = 1.5; // seconds of notice before the next sector starts
+const COUNT_STEP = 0.7; // seconds per number of the 3-2-1 resume countdown
+const COUNT_TOTAL = 3 * COUNT_STEP;
 
 /** Shortens text with an ellipsis so it fits a pixel width. */
 function fitText(ctx: CanvasRenderingContext2D, text: string, maxW: number) {
@@ -84,11 +95,6 @@ interface SkidMark {
   x: number;
   y: number;
   alpha: number;
-}
-
-interface LeaderboardEntry {
-  username: string;
-  score: number;
 }
 
 interface RunSummary {
@@ -198,6 +204,19 @@ class SoundEngine {
 
   public unlock() {
     this.ensureContext();
+  }
+
+  /** Freezes the music and every scheduled sound while the game is paused. */
+  public pause() {
+    this.pauseMusicTimer();
+    if (this.ctx) void this.ctx.suspend();
+  }
+
+  /** Undoes pause(): wakes the audio clock and restarts the music loop. */
+  public resume() {
+    if (this.muted) return;
+    if (this.ctx) void this.ctx.resume();
+    if (this.musicPlaying) this.resumeMusicTimer();
   }
 
   public setVolume(next: VolumeLevel) {
@@ -797,8 +816,12 @@ export const Game = () => {
   const soundRef = useRef<SoundEngine>(new SoundEngine());
 
   const [dailyState, setDailyState] = useState<DailyStateResponse | null>(null);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardRow[]>([]);
   const [userRank, setUserRank] = useState<number | null>(null);
+  const [myRow, setMyRow] = useState<LeaderboardRow | null>(null);
+  const [modal, setModal] = useState<'scores' | 'archive' | 'guide' | null>(
+    null
+  );
   const sectorsRef = useRef<SectorConfig[]>(FALLBACK_SECTORS);
   const ruleRef = useRef<DailyRule>(getDailyRule(todayUtcKey()));
   const seedRef = useRef<string>(
@@ -817,6 +840,13 @@ export const Game = () => {
   const [runKey, setRunKey] = useState(0);
   const [volume, setVolume] = useState<VolumeLevel>('full');
   const [steer, setSteer] = useState<'left' | 'right' | null>(null);
+  // Pause: refs drive the loop, React state only drives the overlay.
+  const pauseRef = useRef<'running' | 'paused' | 'counting'>('running');
+  const countdownRef = useRef(0);
+  const [pauseUi, setPauseUi] = useState<'none' | 'paused' | 'counting'>(
+    'none'
+  );
+  const [countNum, setCountNum] = useState(3);
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const [hud, setHud] = useState({
     score: 0,
@@ -859,21 +889,23 @@ export const Game = () => {
     };
   }, []);
 
+  const applyStanding = useCallback((data: LeaderboardResponse) => {
+    if (Array.isArray(data.top)) setLeaderboard(data.top);
+    setUserRank(typeof data.rank === 'number' ? data.rank : null);
+    setMyRow(data.me ?? null);
+  }, []);
+
   const refreshLeaderboard = useCallback(async () => {
     try {
       const res = await fetch('/api/leaderboard');
       if (res.ok) {
-        const data = (await res.json()) as {
-          top?: LeaderboardEntry[];
-          rank?: number | null;
-        };
-        if (Array.isArray(data.top)) setLeaderboard(data.top);
-        if (typeof data.rank === 'number') setUserRank(data.rank);
+        const data: LeaderboardResponse = await res.json();
+        applyStanding(data);
       }
     } catch {
       // Non-blocking
     }
-  }, []);
+  }, [applyStanding]);
 
   /** Applies a state response: practice flag, weekday rule and the seeded road. */
   const applyRoad = useCallback((data: DailyStateResponse) => {
@@ -919,19 +951,16 @@ export const Game = () => {
 
     fetch('/api/leaderboard')
       .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (data: { top?: LeaderboardEntry[]; rank?: number | null } | null) => {
-          if (!active || !data) return;
-          if (Array.isArray(data.top)) setLeaderboard(data.top);
-          if (typeof data.rank === 'number') setUserRank(data.rank);
-        }
-      )
+      .then((data: LeaderboardResponse | null) => {
+        if (!active || !data) return;
+        applyStanding(data);
+      })
       .catch(() => {});
 
     return () => {
       active = false;
     };
-  }, [fetchRoad, applyRoad]);
+  }, [fetchRoad, applyRoad, applyStanding]);
 
   const startRun = useCallback(
     async (nextMode: 'daily' | 'endless', refreshRoad: boolean) => {
@@ -941,6 +970,8 @@ export const Game = () => {
         // Audio must be unlocked inside the user gesture, before any await.
         soundRef.current.unlock();
         soundRef.current.startMusic();
+        pauseRef.current = 'running';
+        setPauseUi('none');
 
         if (refreshRoad && nextMode === 'daily') {
           const before = sectorsRef.current;
@@ -992,9 +1023,55 @@ export const Game = () => {
     [fetchRoad, applyRoad]
   );
 
+  const pauseGame = useCallback(() => {
+    if (phase !== 'playing' || pauseRef.current !== 'running') return;
+    pauseRef.current = 'paused';
+    keysRef.current = { left: false, right: false };
+    setSteer(null);
+    soundRef.current.pause();
+    setPauseUi('paused');
+  }, [phase]);
+
+  const resumeGame = useCallback(() => {
+    if (pauseRef.current !== 'paused') return;
+    pauseRef.current = 'counting';
+    countdownRef.current = COUNT_TOTAL;
+    setCountNum(3);
+    setPauseUi('counting');
+  }, []);
+
+  /** Abandons the current run without submitting a score and starts a fresh one. */
+  const restartGame = useCallback(() => {
+    pauseRef.current = 'running';
+    setPauseUi('none');
+    void startRun(mode, mode === 'daily');
+  }, [startRun, mode]);
+
+  // Auto-pause when the tab or app goes to the background.
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden) pauseGame();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [pauseGame]);
+
   // Keyboard steering + Space/Enter instant retry on end screen
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (modal) {
+        if (e.key === 'Escape') setModal(null);
+        return;
+      }
+      if (
+        phase === 'playing' &&
+        (e.key === 'p' || e.key === 'P' || e.key === 'Escape')
+      ) {
+        e.preventDefault();
+        if (pauseRef.current === 'paused') resumeGame();
+        else pauseGame();
+        return;
+      }
       if (
         e.key === 'ArrowLeft' ||
         e.key === 'ArrowRight' ||
@@ -1031,7 +1108,7 @@ export const Game = () => {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [phase, mode, startRun]);
+  }, [phase, mode, startRun, modal, pauseGame, resumeGame]);
 
   /** Saves the run right away, so closing the tab during the end beat never loses a score. */
   const submitRun = useCallback(
@@ -1728,6 +1805,30 @@ export const Game = () => {
       const frameDt = Math.max(0, Math.min((now - lastTime) / 1000, 0.1));
       lastTime = now;
 
+      // Pausing is ignored once the crash or finish beat has started.
+      if (fx.outro) {
+        if (pauseRef.current !== 'running') {
+          pauseRef.current = 'running';
+          setPauseUi('none');
+          soundRef.current.resume();
+        }
+      } else if (pauseRef.current === 'paused') {
+        rafId = requestAnimationFrame(step);
+        return;
+      } else if (pauseRef.current === 'counting') {
+        countdownRef.current -= frameDt;
+        const n = Math.ceil(countdownRef.current / COUNT_STEP);
+        if (n <= 0) {
+          pauseRef.current = 'running';
+          setPauseUi('none');
+          soundRef.current.resume();
+        } else {
+          setCountNum(Math.min(3, n));
+        }
+        rafId = requestAnimationFrame(step);
+        return;
+      }
+
       accumulator += frameDt;
       while (accumulator >= FIXED_STEP && !ended) {
         simulate(FIXED_STEP);
@@ -2093,6 +2194,17 @@ export const Game = () => {
           <span className="px-1.5 py-0.5 rounded-sm bg-[#0d0f14] border border-zinc-700 text-orange-300 font-bold text-[10px] tabular-nums">
             {mode === 'daily' ? `S${hud.sectorIndex + 1}/5` : '∞'}
           </span>
+          {phase === 'playing' && (
+            <button
+              type="button"
+              onClick={pauseGame}
+              className="text-zinc-200 hover:text-white cursor-pointer"
+              title="Pause (P)"
+              aria-label="Pause"
+            >
+              ⏸
+            </button>
+          )}
           <button
             type="button"
             onClick={cycleVolume}
@@ -2201,7 +2313,9 @@ export const Game = () => {
           )}
 
           {isPractice && (
-            <div className="absolute top-1.5 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-amber-400 text-[10px] font-black tracking-widest text-black whitespace-nowrap pointer-events-none">
+            <div
+              className={`absolute ${phase === 'playing' ? 'top-1.5' : 'top-10'} left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded bg-amber-400 text-[10px] font-black tracking-widest text-black whitespace-nowrap pointer-events-none`}
+            >
               PRACTICE · SCORES NOT SAVED
             </div>
           )}
@@ -2282,64 +2396,37 @@ export const Game = () => {
               </div>
 
               {leaderboard.length > 0 && (
-                <div className="w-full bg-[#141720] border border-zinc-700 rounded-sm p-2.5 mb-3 text-left font-mono text-[11px]">
-                  <div className="flex items-center justify-between text-zinc-300 mb-1.5">
+                <div className="w-full bg-[#141720] border border-zinc-700 rounded-sm p-2 mb-3 text-left font-mono text-[11px]">
+                  <div className="flex items-center justify-between text-zinc-300 mb-1">
                     <span className="font-bold">
                       {isPractice
                         ? 'THAT DAY’S TOP DRIVERS'
                         : 'TODAY’S TOP DRIVERS'}
                     </span>
-                    {userRank && (
-                      <span className="text-orange-400 font-bold tabular-nums">
-                        YOU #{userRank}
-                      </span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setModal('scores')}
+                      className="text-orange-400 font-bold hover:text-orange-300 cursor-pointer"
+                    >
+                      All scores →
+                    </button>
                   </div>
-                  {leaderboard.slice(0, 5).map((entry, idx) => {
-                    const isMe = entry.username === dailyState?.username;
-                    return (
-                      <div
-                        key={`${entry.username}-${idx}`}
-                        className={`flex items-center justify-between py-0.5 px-1.5 border-l-2 ${
-                          isMe
-                            ? 'bg-orange-500/20 border-orange-400 text-white font-bold'
-                            : 'border-transparent text-zinc-200'
-                        }`}
-                      >
-                        <span className="truncate">
-                          <span className="mr-1.5 tabular-nums">
-                            {idx === 0
-                              ? '🥇'
-                              : idx === 1
-                                ? '🥈'
-                                : idx === 2
-                                  ? '🥉'
-                                  : `${idx + 1}.`}
-                          </span>
-                          u/{entry.username}
-                          {isMe ? ' (you)' : ''}
-                        </span>
-                        <span className="font-bold text-white ml-2 tabular-nums">
-                          {entry.score}
-                        </span>
+                  {leaderboard.slice(0, 3).map((row, idx) => (
+                    <LeaderRow
+                      key={`${row.username}-${idx}`}
+                      rank={idx + 1}
+                      row={row}
+                      isMe={row.username === dailyState?.username}
+                    />
+                  ))}
+                  {myRow && userRank !== null && userRank > 3 && (
+                    <>
+                      <div className="text-center text-zinc-500 leading-none">
+                        ⋮
                       </div>
-                    );
-                  })}
-                  {userRank !== null &&
-                    userRank > 5 &&
-                    dailyState?.bestDailyScore != null && (
-                      <div className="flex items-center justify-between py-0.5 px-1.5 mt-0.5 border-l-2 bg-orange-500/20 border-orange-400 text-white font-bold">
-                        <span className="truncate">
-                          <span className="mr-1.5 tabular-nums">
-                            {userRank}.
-                          </span>
-                          u/{dailyState.username} (you)
-                        </span>
-                        <span className="ml-2 tabular-nums">
-                          {dailyState.bestDailyScore}
-                        </span>
-                      </div>
-                    )}
+                      <LeaderRow rank={userRank} row={myRow} isMe />
+                    </>
+                  )}
                 </div>
               )}
 
@@ -2390,6 +2477,68 @@ export const Game = () => {
                 </button>
               </div>
             </div>
+          )}
+
+          {phase === 'playing' && pauseUi === 'paused' && (
+            <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#0d0f14]/90">
+              <div className="w-56 bg-[#141720] border border-zinc-700 border-l-4 border-l-orange-500 rounded-sm p-4 text-center">
+                <div className="text-3xl font-black italic text-white tracking-tight">
+                  PAUSED
+                </div>
+                <div className="text-[11px] font-mono text-zinc-300 mt-0.5 mb-3">
+                  Press P or Esc to resume
+                </div>
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={resumeGame}
+                    className="w-full py-2.5 rounded-sm bg-orange-500 hover:bg-orange-400 text-black font-black text-sm cursor-pointer transition-colors"
+                  >
+                    Resume
+                  </button>
+                  <button
+                    type="button"
+                    onClick={restartGame}
+                    className="w-full py-2 rounded-sm bg-[#0d0f14] border border-zinc-600 hover:border-orange-400 text-white font-semibold text-xs cursor-pointer"
+                  >
+                    Restart
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {phase === 'playing' && pauseUi === 'counting' && (
+            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-[#0d0f14]/60 pointer-events-none">
+              <div className="text-[11px] font-mono uppercase tracking-widest text-amber-300 mb-1">
+                Get ready
+              </div>
+              <div className="text-7xl font-black italic text-white tabular-nums">
+                {countNum}
+              </div>
+            </div>
+          )}
+
+          {(phase === 'ready' || phase === 'ended') && modal === null && (
+            <UtilityBar
+              onScores={() => setModal('scores')}
+              onArchive={() => setModal('archive')}
+              onGuide={() => setModal('guide')}
+            />
+          )}
+
+          {modal === 'guide' && <GuideModal onClose={() => setModal(null)} />}
+
+          {modal === 'archive' && (
+            <ArchiveModal onClose={() => setModal(null)} />
+          )}
+
+          {modal === 'scores' && (
+            <ScoresModal
+              username={dailyState?.username ?? ''}
+              isPractice={isPractice}
+              onClose={() => setModal(null)}
+            />
           )}
         </div>
       </div>

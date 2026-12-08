@@ -11,6 +11,22 @@ import { HAZARD_ICON, HAZARD_LABEL, isHazardType } from '../../shared/hazards';
 import { dedupeSectors } from '../../shared/sectors';
 import { hashString } from '../../shared/rng';
 import { SECTOR_COUNT, getMaxScore } from '../../shared/scoring';
+import type {
+  ArchiveResponse,
+  LeaderboardResponse,
+  LeaderboardRow,
+  MeResponse,
+} from '../../shared/types/profile';
+import {
+  ensureArchived,
+  getSnoovatar,
+  hasJoined,
+  readArchive,
+  readAvgScore,
+  readLifetimeStats,
+  recordLifetimeRun,
+  recordRunTotals,
+} from '../core/profile';
 
 export const api = new Hono();
 
@@ -135,30 +151,46 @@ async function applyCommunityMutations(
   return next;
 }
 
-type Standing = {
-  top: Array<{ username: string; score: number }>;
-  rank: number | null;
-};
+const LEADERBOARD_SIZE = 10;
 
-/** Top 5 drivers (highest score first) and the caller's true rank. */
+/** Top drivers (highest score first), the caller's true rank and the caller's own row. */
 async function readStanding(
   postId: string,
   dateKey: string,
-  username: string
-): Promise<Standing> {
+  username: string,
+  withAvatars: boolean
+): Promise<LeaderboardResponse> {
   const lbKey = `post:${postId}:lb:${dateKey}`;
-  const [entries, ascendingRank, total] = await Promise.all([
-    redis.zRange(lbKey, 0, 4, { by: 'rank', reverse: true }),
+  const [entries, ascendingRank, total, myScore] = await Promise.all([
+    redis.zRange(lbKey, 0, LEADERBOARD_SIZE - 1, { by: 'rank', reverse: true }),
     redis.zRank(lbKey, username),
     redis.zCard(lbKey),
+    redis.zScore(lbKey, username),
   ]);
-  return {
-    top: entries.map((item) => ({
-      username: item.member,
-      score: Number(item.score) || 0,
-    })),
-    rank: ascendingRank === undefined ? null : total - ascendingRank,
-  };
+  const rank = ascendingRank === undefined ? null : total - ascendingRank;
+
+  const names = new Set<string>(entries.map((item) => item.member));
+  names.add(username);
+  const avatars = new Map<string, string | null>();
+  if (withAvatars) {
+    await Promise.all(
+      [...names].map(async (name) => {
+        avatars.set(name, await getSnoovatar(name));
+      })
+    );
+  }
+  const avatarOf = (name: string): string | null => avatars.get(name) ?? null;
+
+  const top: LeaderboardRow[] = entries.map((item) => ({
+    username: item.member,
+    score: Number(item.score) || 0,
+    snoovatarUrl: avatarOf(item.member),
+  }));
+  const me: LeaderboardRow | null =
+    myScore === undefined
+      ? null
+      : { username, score: myScore, snoovatarUrl: avatarOf(username) };
+  return { top, rank, me };
 }
 
 api.get('/state', async (c) => {
@@ -168,6 +200,8 @@ api.get('/state', async (c) => {
     const dateKey = await getPostDateKey(postId);
 
     const sectors = await loadDailySectors(postId, dateKey);
+    // Index this post in the archive if it is missing (covers posts made before the archive existed).
+    await ensureArchived(postId, dateKey);
 
     const [
       streakRaw,
@@ -176,13 +210,17 @@ api.get('/state', async (c) => {
       completedRaw,
       communityRunsRaw,
       standing,
+      avgScore,
+      joined,
     ] = await Promise.all([
       redis.get(`user:${username}:streak`),
       redis.get(`user:${username}:bestDaily:${dateKey}`),
       redis.get(`user:${username}:bestEndless`),
       redis.get(`user:${username}:completed:${dateKey}`),
       redis.get(`post:${postId}:communityRuns:${dateKey}`),
-      readStanding(postId, dateKey, username),
+      readStanding(postId, dateKey, username, false),
+      readAvgScore(postId, dateKey),
+      hasJoined(username),
     ]);
 
     const leader = standing.top[0];
@@ -193,11 +231,14 @@ api.get('/state', async (c) => {
       isPractice: dateKey !== getUtcDateKey(),
       sectors,
       userStreak: streakRaw ? Number(streakRaw) || 0 : 0,
-      bestDailyScore: bestDailyRaw !== null ? Number(bestDailyRaw) || 0 : null,
+      bestDailyScore:
+        bestDailyRaw !== undefined ? Number(bestDailyRaw) || 0 : null,
       bestEndlessScore:
         bestEndlessRaw !== null ? Number(bestEndlessRaw) || 0 : 0,
       hasCompletedToday: completedRaw === 'true',
       communityRuns: communityRunsRaw ? Number(communityRunsRaw) || 0 : 0,
+      avgScore,
+      joined,
       topDriver: leader
         ? { username: leader.username, score: leader.score }
         : null,
@@ -292,6 +333,19 @@ api.post('/complete', async (c) => {
         score: bestDailyScore,
         member: username,
       });
+
+      // Stats are written last and on their own, so a stats error can never lose a score.
+      try {
+        await recordRunTotals(postId, dateKey, score);
+        await recordLifetimeRun({
+          username,
+          score,
+          nearMisses,
+          currentStreak: userStreak,
+        });
+      } catch (error) {
+        console.error('stats write error:', error);
+      }
     }
 
     // Non-blocking Devvit Journeys completion telemetry
@@ -334,10 +388,44 @@ api.get('/leaderboard', async (c) => {
     const postId = context.postId ?? 'dev-post';
     const username = (await reddit.getCurrentUsername()) ?? 'driver';
     const dateKey = await getPostDateKey(postId);
-    return c.json(await readStanding(postId, dateKey, username));
+    return c.json(await readStanding(postId, dateKey, username, true));
   } catch (error) {
     console.error('GET /api/leaderboard error:', error);
-    return c.json({ top: [], rank: null });
+    const empty: LeaderboardResponse = { top: [], rank: null, me: null };
+    return c.json(empty);
+  }
+});
+
+api.get('/me', async (c) => {
+  try {
+    const username = (await reddit.getCurrentUsername()) ?? 'driver';
+    const [stats, snoovatarUrl] = await Promise.all([
+      readLifetimeStats(username),
+      getSnoovatar(username),
+    ]);
+    const response: MeResponse = { username, snoovatarUrl, stats };
+    return c.json(response);
+  } catch (error) {
+    console.error('GET /api/me error:', error);
+    return c.json({ error: 'Failed to load profile' }, 500);
+  }
+});
+
+api.get('/archive', async (c) => {
+  try {
+    const postId = context.postId ?? null;
+    if (postId) {
+      await ensureArchived(postId, await getPostDateKey(postId));
+    }
+    const response: ArchiveResponse = {
+      entries: await readArchive(),
+      currentPostId: postId,
+    };
+    return c.json(response);
+  } catch (error) {
+    console.error('GET /api/archive error:', error);
+    const empty: ArchiveResponse = { entries: [], currentPostId: null };
+    return c.json(empty);
   }
 });
 

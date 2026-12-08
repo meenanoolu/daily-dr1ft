@@ -1,4 +1,6 @@
 import { reddit, redis } from '@devvit/web/server';
+import { getDailyRule } from '../../shared/dailyRule';
+import { recordArchive } from './profile';
 
 export function getUtcDateKey(): string {
   return new Date().toISOString().slice(0, 10); // YYYY-MM-DD
@@ -26,6 +28,19 @@ export const createPost = async () => {
   await pinned.distinguish(true);
 
   await redis.set(`post:${post.id}:pinnedCommentId`, pinned.id);
+
+  // Index the post for the in-game Archive. Never block post creation on it.
+  try {
+    await recordArchive({
+      dateKey,
+      postId: post.id,
+      url: `https://www.reddit.com${post.permalink}`,
+      title: post.title,
+      modifier: getDailyRule(dateKey).name,
+    });
+  } catch (error) {
+    console.error('archive record error:', error);
+  }
 
   return post;
 };

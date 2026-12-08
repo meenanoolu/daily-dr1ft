@@ -24,6 +24,10 @@ export interface DailyStateResponse {
   bestEndlessScore: number;
   hasCompletedToday: boolean;
   communityRuns: number;
+  /** Average score of today's counted runs, or null before the first one. */
+  avgScore: number | null;
+  /** True when this player already clicked Join (our own flag; the app cannot read memberships). */
+  joined: boolean;
   topDriver: TopDriver | null;
 }
 

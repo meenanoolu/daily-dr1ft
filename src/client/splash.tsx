@@ -16,15 +16,38 @@ const HAZARD_SHORT: Record<HazardType, string> = {
   ice: 'Ice',
 };
 
+/** Where the difficulty dot sits on the gauge (0 = Easy end, 1 = Hard end), from the real traffic pace. */
+function gaugePosition(pace: number): number {
+  if (pace < 0) return 0.12;
+  if (pace > 0) return 0.88;
+  return 0.5;
+}
+
+type StatTileProps = { label: string; value: string };
+
+const StatTile = ({ label, value }: StatTileProps) => (
+  <div className="flex items-baseline justify-between gap-2 px-2 py-1 bg-[#141720] border border-zinc-700 rounded-sm">
+    <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-300">
+      {label}
+    </span>
+    <span className="text-sm font-black text-white tabular-nums">{value}</span>
+  </div>
+);
+
 export const Splash = () => {
   const [state, setState] = useState<DailyStateResponse | null>(null);
+  const [joined, setJoined] = useState(false);
+  const [joining, setJoining] = useState(false);
 
   useEffect(() => {
     let active = true;
     fetch('/api/state')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: DailyStateResponse | null) => {
-        if (active && data) setState(data);
+        if (active && data) {
+          setState(data);
+          setJoined(Boolean(data.joined));
+        }
       })
       .catch(() => {
         // Keep splash playable even if state fetch is delayed
@@ -34,9 +57,23 @@ export const Splash = () => {
     };
   }, []);
 
+  const handleJoin = async () => {
+    if (joined || joining) return;
+    setJoining(true);
+    try {
+      const res = await fetch('/api/subscribe', { method: 'POST' });
+      if (res.ok) setJoined(true);
+    } catch {
+      // Leave the pill as "+ Join" so the player can retry.
+    } finally {
+      setJoining(false);
+    }
+  };
+
   const dateKey = state?.dateKey ?? new Date().toISOString().slice(0, 10);
   const rule = getDailyRule(dateKey);
   const isPractice = state?.isPractice ?? false;
+  const runs = state?.communityRuns ?? 0;
 
   const ctaLabel = isPractice
     ? 'PRACTICE THIS ROAD →'
@@ -45,22 +82,31 @@ export const Splash = () => {
       : 'DRIVE TODAY’S RUN →';
 
   return (
-    <div className="flex flex-col justify-between h-dvh overflow-hidden bg-[#0d0f14] text-zinc-100 px-3 py-2.5 select-none">
-      {/* Timing-tower header */}
+    <div className="flex flex-col justify-between h-dvh overflow-hidden bg-[#0d0f14] text-zinc-100 px-3 py-2 select-none">
+      {/* Timing-tower header: date + streak on the left, Join on the right */}
       <div className="flex items-center justify-between gap-2 text-[11px] font-mono tracking-wider text-zinc-300">
-        <span className="px-2 py-0.5 rounded-sm bg-[#141720] border border-zinc-700 border-l-4 border-l-orange-500 text-zinc-100 tabular-nums">
-          {isPractice ? `PRACTICE · ${dateKey}` : dateKey}
-        </span>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="px-2 py-0.5 rounded-sm bg-[#141720] border border-zinc-700 border-l-4 border-l-orange-500 text-zinc-100 tabular-nums truncate">
+            {isPractice ? `PRACTICE · ${dateKey}` : dateKey}
+          </span>
           {state && state.userStreak > 0 && (
-            <span className="px-2 py-0.5 rounded-sm bg-[#141720] border border-amber-500/70 text-amber-300 tabular-nums">
+            <span className="px-2 py-0.5 rounded-sm bg-[#141720] border border-amber-500/70 text-amber-300 tabular-nums shrink-0">
               🔥 {state.userStreak}d
             </span>
           )}
-          <span className="px-2 py-0.5 rounded-sm bg-[#141720] border border-zinc-700 tabular-nums">
-            {state?.communityRuns ?? 0} runs
-          </span>
         </div>
+        <button
+          type="button"
+          onClick={handleJoin}
+          disabled={joined || joining}
+          className={`shrink-0 px-2.5 py-0.5 rounded-sm border font-bold cursor-pointer transition-colors ${
+            joined
+              ? 'border-zinc-700 text-zinc-300 cursor-default'
+              : 'border-orange-500 text-orange-400 hover:bg-orange-500 hover:text-black'
+          }`}
+        >
+          {joined ? '✓ Joined' : '+ Join'}
+        </button>
       </div>
 
       {/* Hero */}
@@ -68,19 +114,36 @@ export const Splash = () => {
         <h1 className="text-3xl sm:text-4xl font-black italic tracking-tight text-white leading-none">
           DAILY <span className="text-orange-500">DR1FT</span>
         </h1>
-        <div className="flex gap-1 mt-1.5" aria-hidden>
-          <span className="h-0.5 w-10 bg-orange-500" />
-          <span className="h-0.5 w-5 bg-amber-400" />
-        </div>
-        <p className="text-xs text-zinc-300 mt-1.5 max-w-sm leading-snug">
+        <p className="text-xs text-zinc-300 mt-1 max-w-sm leading-snug">
           Survive 40 seconds. Comment{' '}
           <span className="font-mono text-amber-300">
             !fog !ice !trucks !cones !fast
           </span>{' '}
           to sabotage the road for everyone.
         </p>
-        <div className="mt-1 text-[11px] font-mono uppercase tracking-wider text-amber-300 truncate max-w-full">
-          {rule.name}
+
+        {/* Difficulty gauge, driven by today's real traffic pace */}
+        <div className="mt-1.5 w-full max-w-sm">
+          <div className="text-[11px] font-mono uppercase tracking-wider text-amber-300 truncate">
+            {rule.name}
+            {rule.scoreMult > 1 ? ` · ×${rule.scoreMult}` : ''}
+          </div>
+          <div className="flex items-center gap-2 mt-0.5 text-[10px] font-mono uppercase text-zinc-300">
+            <span>Easy</span>
+            <div
+              className="relative flex-1 h-0.5 bg-zinc-700"
+              role="img"
+              aria-label={`Difficulty: ${
+                rule.pace < 0 ? 'easy' : rule.pace > 0 ? 'hard' : 'medium'
+              }`}
+            >
+              <span
+                className="absolute top-1/2 w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-orange-500 border border-[#0d0f14]"
+                style={{ left: `${gaugePosition(rule.pace) * 100}%` }}
+              />
+            </div>
+            <span>Hard</span>
+          </div>
         </div>
 
         {/* Telemetry bar: five sector segments, amber tick when a commenter added it */}
@@ -114,34 +177,22 @@ export const Splash = () => {
         </div>
       </div>
 
-      {/* Primary CTA */}
-      <div className="flex flex-col items-center gap-1">
+      {/* Primary CTA + live community stats */}
+      <div className="flex flex-col items-center gap-1.5">
         <button
           className="w-full max-w-xs py-2.5 px-6 rounded-md bg-orange-500 hover:bg-orange-400 active:bg-orange-600 text-black font-black text-base tracking-wide cursor-pointer transition-colors"
           onClick={(e) => requestExpandedMode(e.nativeEvent, 'game')}
         >
           {ctaLabel}
         </button>
-        <div className="text-[11px] font-mono text-zinc-300 truncate max-w-full tabular-nums">
-          {state?.topDriver && (
-            <>
-              🥇 u/{state.topDriver.username}{' '}
-              <span className="text-white font-bold">
-                {state.topDriver.score}
-              </span>
-            </>
-          )}
-          {state?.topDriver && state.bestDailyScore !== null && (
-            <span className="mx-1.5">·</span>
-          )}
-          {state && state.bestDailyScore !== null && (
-            <>
-              Your best{' '}
-              <span className="text-white font-bold">
-                {state.bestDailyScore}
-              </span>
-            </>
-          )}
+        <div className="grid grid-cols-2 gap-1.5 w-full max-w-xs">
+          <StatTile label="Runs Today" value={runs > 0 ? String(runs) : '—'} />
+          <StatTile
+            label="Avg Score"
+            value={
+              runs > 0 && state?.avgScore != null ? String(state.avgScore) : '—'
+            }
+          />
         </div>
       </div>
     </div>
